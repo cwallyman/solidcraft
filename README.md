@@ -11,6 +11,14 @@
   model through the built-in MCP server.
 </p>
 
+## iPad layout branch handoff
+
+This branch starts from the native iPad port at `38ecc23e4`. On iPad, opening Start now skips the editor toolbar and its reserved height. The sidebar provides Back, New, Open, recovery and Preferences. Returning to a design restores the editor toolbar.
+
+**Verification pending.** The change has been reviewed in source. The next device check is to open Start from a design, open Preferences from the sidebar, dismiss it, and return to the design. Check for a gap under the system status bar and confirm the editor toolbar returns. The [port notes](docs/ios.md) record earlier iPad testing.
+
+**Next implementation step.** Inventory the editor toolbar commands and their alternate entry points before introducing the compact iPad tool strip. The [preference review](docs/ipad-preference-review.md) records proposed changes. The workspace and preferences changes are still proposals.
+
 <div align="center">
 
 [![Download for Windows][badge-windows]][windows-msi]

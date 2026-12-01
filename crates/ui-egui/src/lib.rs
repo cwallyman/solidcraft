@@ -4571,7 +4571,14 @@ impl SolveApp {
             view_windows::show_clean(self, ui);
             return;
         }
-        if !self.embedded && !self.embed_editor {
+        if cfg!(target_os = "ios") && self.home.open {
+            // Start owns the full content area. A File menu left open in the editor
+            // would block Start's buttons until its (now hidden) toolbar dismissed it.
+            ui.ctx().data_mut(|data| {
+                data.remove::<bool>(egui::Id::unique("sc_file_menu"));
+                data.remove::<bool>(egui::Id::unique("sc_appbar_overflow_open"));
+            });
+        } else if !self.embedded && !self.embed_editor {
             toolbar::app_bar(self, ui);
         }
         app_bar_custom::shield(self, ui.ctx());
