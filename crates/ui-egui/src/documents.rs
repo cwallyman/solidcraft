@@ -2302,12 +2302,63 @@ fn quit_step(app: &mut SolveApp) {
                 remember_views(app, i);
             }
             // The next launch reopens the designs saved to a file (#5542).
-            let sessions: Vec<&solidcraft_engine::Session> = match app.docs.slots.is_empty() {
-                true => vec![&app.session],
-                false => app.docs.slots.iter().map(|s| s.as_ref().map_or(&app.session, |d| &d.session)).collect(),
-            };
-            app.preferences.open_designs = sessions.into_iter().filter_map(|s| s.path.clone()).collect();
+            app.preferences.open_designs = open_design_files(app);
         }
+    }
+}
+
+/// The files of the open designs, in tab order.
+pub fn open_design_files(app: &SolveApp) -> Vec<String> {
+    let sessions: Vec<&Session> = match app.docs.slots.is_empty() {
+        true => vec![&app.session],
+        false => app.docs.slots.iter().map(|s| s.as_ref().map_or(&app.session, |d| &d.session)).collect(),
+    };
+    sessions.into_iter().filter_map(|s| s.path.clone()).collect()
+}
+
+/// The app is leaving the screen and the system may stop it without notice (iPadOS): every unsaved
+/// design gets a recovery copy, then each that has a file is saved to it. A design whose file
+/// changed or went away meanwhile, that is read-only, signed on saving, or in the middle of an edit
+/// keeps only its recovery copy; Save asks about those as ever.
+pub fn save_for_leaving(app: &mut SolveApp) {
+    if let Some(a) = app.autosave.as_mut() {
+        if let Err(e) = a.save(&app.session) {
+            log::warn!("leaving: no recovery copy: {e}");
+        }
+        for slot in app.docs.slots.iter_mut().flatten() {
+            if let Err(e) = a.save_background(slot) {
+                log::warn!("leaving: no recovery copy: {e}");
+            }
+        }
+    }
+    if app.preferences.sign_saved_designs || app.file_picker_busy() || app.file_load.busy() || app.applying.is_some() {
+        return;
+    }
+    let editing = app.dialog.is_some()
+        || crate::browser::needs_capture(app, crate::browser::SAVE)
+        || crate::edit_in_place::refreshing_assembly(app).is_some();
+    if !editing {
+        crate::print_face_ui::sync(&mut app.session, &app.preferences);
+        save_to_own_file(&mut app.session);
+    }
+    for slot in app.docs.slots.iter_mut().flatten() {
+        if slot.pending_feature_edit.is_none() && slot.session.pending_moves.is_empty() {
+            crate::print_face_ui::sync(&mut slot.session, &app.preferences);
+            save_to_own_file(&mut slot.session);
+        }
+    }
+}
+
+/// Save an unsaved design to the file it came from, unless that could replace other work.
+fn save_to_own_file(session: &mut Session) {
+    let Some(path) = session.path.clone() else { return };
+    let safe = session.is_dirty()
+        && !session.read_only
+        && solidcraft_engine::io::is_design_path(&path)
+        && std::path::Path::new(&path).is_file()
+        && !session.disk_changed();
+    if safe && let Err(e) = session.execute("file.save", &json!({})) {
+        log::warn!("leaving: {path} not saved: {e}");
     }
 }
 

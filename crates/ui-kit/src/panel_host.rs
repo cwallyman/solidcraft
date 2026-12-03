@@ -134,7 +134,8 @@ pub fn panel_host_control_label_opacity(
     }
     let text_inset = if chrome.title { t.space_12 } else { t.space_4 };
     let mut text = bounds.shrink2(egui::vec2(text_inset.min(bounds.width() / 2.0), 0.0));
-    if chrome.title {
+    // Touch layouts (iPad) show no header grip; the panels there are placed, not dragged.
+    if chrome.title && !cfg!(target_os = "ios") {
         let size =
             egui::vec2(t.space_10.min(if chrome.grip_only { bounds.width() } else { text.width() }), (t.space_16 + t.space_2).min(bounds.height()));
         let center = if chrome.grip_only {

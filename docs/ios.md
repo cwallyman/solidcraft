@@ -59,7 +59,25 @@ browser): iCloud Drive, On My iPad, or another file provider.
   so nothing is replaced by mistake.
 - The app's **Documents** folder (On My iPad › SolidCraft in the Files app) is the Library's
   folder on Home.
+- Picked files and folders can still be opened after the app is restarted, through bookmarks kept
+  with the app's settings. The designs open last reopen at launch.
+- When the app leaves the screen, each unsaved design gets a recovery copy, and one that has a
+  file is saved to it. It is not saved if the file changed on disk, if it is read-only or signed,
+  or if it is in the middle of an edit. Recovery copies stay on this iPad.
 - Choosing a program (a slicer) isn't possible; that answers as cancelled.
+
+### iCloud Drive (optional)
+
+A build given `CODE_SIGN_ENTITLEMENTS=SolidCraft-iCloud.entitlements` and
+`SOLIDCRAFT_ICLOUD_CONTAINER=<container id>` (add both to the `xcodebuild` command above) keeps designs in **iCloud Drive › SolidCraft**. It needs a paid Apple developer team,
+the **iCloud Documents** capability on the app id and an iCloud container assigned to that app id
+(Apple's developer website › Identifiers). The container id need not match the bundle id.
+
+- The Library moves from Documents to the iCloud folder the first time, and Save starts there.
+  Designs already in Documents stay there. With iCloud off, Documents is used.
+- Designs in the folder are downloaded at launch and when the app comes back to the screen.
+- Two devices editing one design at once can conflict; edits are not merged. A Save asks first when
+  the file changed. The iPad keeps no lock files in iCloud Drive.
 
 ## Apple Pencil and touch
 

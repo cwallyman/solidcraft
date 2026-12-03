@@ -1,0 +1,34 @@
+{
+  "en": {
+    "ui.icloud_downloading": "Downloading {name} from iCloud…",
+    "ui.icloud_not_downloaded": "{name} could not be downloaded from iCloud. Check your connection and try again."
+  },
+  "ar": {
+    "ui.icloud_downloading": "جارٍ تنزيل {name} من iCloud…",
+    "ui.icloud_not_downloaded": "تعذّر تنزيل {name} من iCloud. تحقّق من الاتصال وحاول مرة أخرى."
+  },
+  "de": {
+    "ui.icloud_downloading": "{name} wird aus iCloud geladen…",
+    "ui.icloud_not_downloaded": "{name} konnte nicht aus iCloud geladen werden. Prüfe die Verbindung und versuche es erneut."
+  },
+  "he": {
+    "ui.icloud_downloading": "מוריד את {name} מ-iCloud…",
+    "ui.icloud_not_downloaded": "לא ניתן להוריד את {name} מ-iCloud. בדקו את החיבור ונסו שוב."
+  },
+  "ja": {
+    "ui.icloud_downloading": "{name} を iCloud からダウンロード中…",
+    "ui.icloud_not_downloaded": "{name} を iCloud からダウンロードできませんでした。接続を確認して、もう一度お試しください。"
+  },
+  "ko": {
+    "ui.icloud_downloading": "iCloud에서 {name} 다운로드 중…",
+    "ui.icloud_not_downloaded": "iCloud에서 {name}을(를) 다운로드할 수 없습니다. 연결을 확인하고 다시 시도하세요."
+  },
+  "vi": {
+    "ui.icloud_downloading": "Đang tải {name} từ iCloud…",
+    "ui.icloud_not_downloaded": "Không thể tải {name} từ iCloud. Hãy kiểm tra kết nối và thử lại."
+  },
+  "zh": {
+    "ui.icloud_downloading": "正在从 iCloud 下载 {name}…",
+    "ui.icloud_not_downloaded": "无法从 iCloud 下载 {name}。请检查网络连接后重试。"
+  }
+}

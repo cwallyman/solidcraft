@@ -675,7 +675,9 @@ pub fn notice_toast(app: &mut SolveApp, ui: &egui::Ui, free: egui::Rect) -> Opti
 /// Whether the notice shows: at every start until the person chooses OK, or turns sharing off
 /// (in Preferences, by policy or by the environment). Closed with ×, it is back at the next start.
 pub fn notice_pending(app: &SolveApp) -> bool {
-    app.usage.hosted && off(app).is_none() && !app.usage.store.notice_ok && !app.usage.notice_hidden
+    // The iPad editor keeps the canvas clear; without OK nothing is counted or sent there.
+    !cfg!(target_os = "ios")
+        && app.usage.hosted && off(app).is_none() && !app.usage.store.notice_ok && !app.usage.notice_hidden
 }
 
 #[cfg(test)]

@@ -82,6 +82,8 @@ pub struct Compass {
     /// The tip's hover text mentions holding Shift to snap.
     pub snap_hint: bool,
     pub home_label: String,
+    /// Size of the whole figure: 1 is the standard compass.
+    pub scale: f32,
 }
 
 /// Where a tip is drawn from the centre, for a direction posed on screen as `[right, down]`
@@ -93,11 +95,16 @@ pub fn tip_offset([x, y]: [f64; 2]) -> egui::Vec2 {
 /// The six signed axes as `axes` poses them around `c`, back to front so overlapping tips have
 /// one owner.
 pub fn tips(axes: &ViewAxes, c: Pos2) -> Vec<Tip> {
+    tips_scaled(axes, c, 1.0)
+}
+
+/// [`tips`] for a compass drawn at `scale`.
+fn tips_scaled(axes: &ViewAxes, c: Pos2, scale: f32) -> Vec<Tip> {
     let mut tips: Vec<Tip> = AXES
         .into_iter()
         .map(|(name, d)| {
             let (screen, depth) = axes.pose(d);
-            (name, d, c + tip_offset(screen), depth)
+            (name, d, c + tip_offset(screen) * scale, depth)
         })
         .collect();
     tips.sort_by(|a, b| a.3.total_cmp(&b.3));
@@ -106,28 +113,33 @@ pub fn tips(axes: &ViewAxes, c: Pos2) -> Vec<Tip> {
 
 /// The front-most tip within reach of `p`.
 pub fn hit(tips: &[Tip], p: Pos2) -> Option<usize> {
-    tips.iter().enumerate().rev().find(|(_, (_, _, at, _))| at.distance(p) <= crate::icons::glyphs::axis_radius()).map(|(i, _)| i)
+    hit_scaled(tips, p, 1.0)
+}
+
+fn hit_scaled(tips: &[Tip], p: Pos2, scale: f32) -> Option<usize> {
+    tips.iter().enumerate().rev().find(|(_, (_, _, at, _))| at.distance(p) <= crate::icons::glyphs::axis_radius() * scale).map(|(i, _)| i)
 }
 
 /// Draw the compass; a tip or Home clicked this frame (a drag on it is [`orbit`]'s).
 pub fn show(ui: &mut egui::Ui, compass: &Compass) -> Option<ViewAction> {
     let t = Tokens::get();
     let c = compass.centre;
-    let tips = tips(&compass.axes, c);
+    let s = if compass.scale.is_finite() && compass.scale > 0.0 { compass.scale } else { 1.0 };
+    let tips = tips_scaled(&compass.axes, c, s);
     let hover = compass.hover;
-    let hovered = if compass.orbiting { None } else { hover.and_then(|p| hit(&tips, p)) };
+    let hovered = if compass.orbiting { None } else { hover.and_then(|p| hit_scaled(&tips, p, s)) };
     let painter = ui.painter_at(compass.clip);
     let mut action = None;
     // The circle turns fully opaque under the pointer.
-    let in_circle = hover.is_some_and(|p| p.distance(c) <= RADIUS);
+    let in_circle = hover.is_some_and(|p| p.distance(c) <= RADIUS * s);
     let fill = if in_circle || compass.orbiting { 1.0 } else { 0.35 };
-    painter.circle(c, RADIUS, t.overlay.gamma_multiply(fill), Stroke::new(1.0, t.border.gamma_multiply(0.75)));
+    painter.circle(c, RADIUS * s, t.overlay.gamma_multiply(fill), Stroke::new(1.0, t.border.gamma_multiply(0.75)));
     for (i, (name, d, at, depth)) in tips.iter().enumerate() {
         if i == 3 {
             // The origin dot sits behind the three front axes and over the three back ones.
-            painter.circle(c, 3.6, t.text.gamma_multiply(0.9), Stroke::new(1.4, t.panel));
+            painter.circle(c, 3.6 * s, t.text.gamma_multiply(0.9), Stroke::new(1.4, t.panel));
         }
-        crate::icons::glyphs::axis_tip(&painter, c, name, *d, *at, *depth, hovered == Some(i), t);
+        crate::icons::glyphs::axis_tip_scaled(&painter, c, name, *d, *at, *depth, hovered == Some(i), t, s);
         solidcraft_ui_registry::publish_handle(&format!("axis_view:{name}"), *at);
     }
     solidcraft_ui_registry::publish_count("axis_view_highlights", f64::from(u8::from(hovered.is_some())));
@@ -145,11 +157,11 @@ pub fn show(ui: &mut egui::Ui, compass: &Compass) -> Option<ViewAction> {
             action = Some(ViewAction::Snap { axis: name, direction: *d });
         }
     }
-    let home = Rect::from_center_size(pos2(c.x - 37.0, c.y - 37.0), vec2(18.0, 18.0));
+    let home = Rect::from_center_size(pos2(c.x - 37.0 * s, c.y - 37.0 * s), vec2(18.0 * s, 18.0 * s));
     solidcraft_ui_registry::publish_target("axis_view:home", home);
     let hr = ui.interact(home, ui.scope_id().with("axis_view_home"), Sense::click());
     // The home button sits in its own small round chip.
-    painter.circle(home.center(), 12.0, t.overlay.gamma_multiply(if hr.hovered() { 0.9 } else { 0.5 }), Stroke::new(1.0, t.border));
+    painter.circle(home.center(), 12.0 * s, t.overlay.gamma_multiply(if hr.hovered() { 0.9 } else { 0.5 }), Stroke::new(1.0, t.border));
     crate::icons::paint_icon(&painter, home, "home", f32::from(t.icon.a()) / 255.0);
     // Cursors: a grabbing hand while orbiting, an open hand over the circle, a pointer on the home
     // chip (the axis ends keep their pointing hand).
@@ -263,6 +275,7 @@ mod tests {
                     orbiting: orbit.orbiting,
                     snap_hint: true,
                     home_label: "Home".into(),
+                    scale: 1.0,
                 };
                 out = (show(ui, &compass), orbit);
             },

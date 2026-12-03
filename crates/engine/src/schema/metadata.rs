@@ -79,6 +79,29 @@ pub struct MetadataRemoveResult {
     pub param_warnings: Vec<String>,
 }
 
+/// Rename the design: the name its tab and the iPad's title show, saved in the design. One
+/// undo step; the same name again makes none. The name is the user's from then on, so a later
+/// Save As keeps it instead of taking the new file's name.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct RenameParams {
+    /// The new name: 1 to 200 characters once spaces at the ends are trimmed, no control
+    /// characters.
+    pub name: String,
+}
+
+/// What `document.rename` returns.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RenameResult {
+    /// The design's name after the call.
+    pub name: String,
+    /// Whether the name changed.
+    pub changed: bool,
+    /// In the warn parameter-check mode: what the call's parameters got wrong.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_warnings: Vec<String>,
+}
+
 #[cfg(test)]
 #[path = "metadata_tests.rs"]
 mod tests;

@@ -363,7 +363,7 @@ impl eframe::App for App {
             menu.tick(&mut self.solve, ctx);
         }
         #[cfg(target_os = "ios")]
-        ios_files::tick(&mut self.solve);
+        ios_files::tick(&mut self.solve, ctx);
         self.solve.logic(ctx);
         // Whether the window draws while it is dragged by its title bar: winit has it at once.
         #[cfg(target_os = "windows")]
@@ -395,6 +395,10 @@ impl eframe::App for App {
     /// eframe's answer, as does every event of another window (eframe asks about the main
     /// window's alone).
     fn repaint_on_window_event(&mut self, event: &winit::event::WindowEvent) -> Option<bool> {
+        #[cfg(target_os = "ios")]
+        if let winit::event::WindowEvent::Occluded(hidden) = event {
+            ios_files::screen(&mut self.solve, *hidden);
+        }
         let winit::event::WindowEvent::CursorMoved { position, .. } = event else {
             return None;
         };
@@ -1225,7 +1229,21 @@ fn http_call(url: &str, timeout: std::time::Duration) -> Result<ureq::http::Resp
 /// The per-user settings folder: eframe's storage (`app.ron`) and the anti-aliasing preference.
 fn settings_dir() -> Result<Option<std::path::PathBuf>, String> {
     let selected = std::env::var_os("SOLIDCRAFT_SETTINGS_DIR");
-    startup::settings_directory(selected.as_deref(), eframe::storage_dir("SolidCraft"))
+    startup::settings_directory(selected.as_deref(), eframe::storage_dir("SolidCraft").or_else(ios_settings_dir))
+}
+
+/// eframe has no storage folder on iOS, so the iPad kept no settings (not even its recent
+/// designs) from one launch to the next. They go where the recovery and crash folders already
+/// are: the app's own Library/Application Support/SolidCraft.
+fn ios_settings_dir() -> Option<std::path::PathBuf> {
+    if !cfg!(target_os = "ios") {
+        return None;
+    }
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
+    let dir = std::path::PathBuf::from(home).join("Library/Application Support/SolidCraft");
+    // eframe writes its file without making the folder first.
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
 }
 
 /// The anti-aliasing preference, kept next to eframe's storage (it is needed before the
@@ -1715,6 +1733,9 @@ fn main() -> eframe::Result {
             app.graphics_fallback = fallback_note.clone();
             let stored_ui = cc.storage.and_then(|s| solidcraft_ui_egui::prefs::stored(|k| s.get_string(k)));
             restore_preferences(&mut app, stored_ui.as_deref(), graphics().as_ref(), safe_mode);
+            // Before the designs open at the last close are reopened: they may have moved.
+            #[cfg(target_os = "ios")]
+            ios_files::prepare(&mut app, &cc.egui_ctx);
             // Plugin approvals live in the plugins folder's grant store, shared with the command
             // line and headless MCP; safe mode keeps to its own empty preferences.
             if !safe_mode {

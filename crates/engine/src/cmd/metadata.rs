@@ -5,6 +5,7 @@
 //! Properties dialog, scripts and MCP agents all go through these commands. A change evaluates
 //! nothing: properties are no geometry. A drawing's properties are read and changed by the same
 //! rules ([`reading`], [`setting`], [`removing`]), through `drawing.properties`.
+//! `document.rename` changes the design's own name, one undo step too.
 
 use serde_json::{Map, Value, json};
 use solidcraft_doc::Metadata;
@@ -12,13 +13,19 @@ use solidcraft_doc::metadata::{self, MAX_KEYS, Owner, PART_ONLY};
 
 use super::CommandSpec;
 use crate::params::{bad, str_};
-use crate::schema::metadata::{MetadataParams, MetadataRemoveParams, MetadataRemoveResult, MetadataResult, MetadataSetParams, MetadataSetResult};
+use crate::schema::metadata::{
+    MetadataParams, MetadataRemoveParams, MetadataRemoveResult, MetadataResult, MetadataSetParams, MetadataSetResult, RenameParams, RenameResult,
+};
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session};
 
 const READ_CONTRACT: TypedContract<MetadataParams> = TypedContract::new();
 const SET_CONTRACT: TypedContract<MetadataSetParams> = TypedContract::new();
 const REMOVE_CONTRACT: TypedContract<MetadataRemoveParams> = TypedContract::new();
+const RENAME_CONTRACT: TypedContract<RenameParams> = TypedContract::new();
+
+/// The longest design name `document.rename` takes, in characters.
+const MAX_NAME: usize = 200;
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("document.metadata", "Design Properties", crate::checked!("document.metadata", read))
@@ -47,6 +54,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&REMOVE_CONTRACT)
         .output(output_schema_for::<MetadataRemoveResult>)
         .params("key, or keys: [keys] (any key, also one another tool wrote) → metadata, removed: [keys that were there]"),
+    CommandSpec::new("document.rename", "Rename Design", crate::checked!("document.rename", rename))
+        .icon("edit")
+        .doc_only()
+        .contract(&RENAME_CONTRACT)
+        .output(output_schema_for::<RenameResult>)
+        .params("name: the design's new name (1 to 200 characters, trimmed; no control characters) → name, changed"),
 ];
 
 /// A reply built from its schema's type, so the two can't drift apart.
@@ -126,6 +139,27 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         s.doc_mut().metadata = next;
     }
     reply(cmd, MetadataSetResult { metadata: s.doc.metadata.0.clone(), changed, param_warnings: Vec::new() })
+}
+
+fn rename(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "document.rename";
+    let name = str_(p, "name").ok_or_else(|| bad(cmd, "name: give the new name as text"))?.trim().to_string();
+    if name.is_empty() {
+        return Err(bad(cmd, "name: empty; give the design a name"));
+    }
+    if name.chars().count() > MAX_NAME {
+        return Err(bad(cmd, format!("name: longer than {MAX_NAME} characters")));
+    }
+    if name.chars().any(char::is_control) {
+        return Err(bad(cmd, "name: has a control character (a line break or tab)"));
+    }
+    let changed = name != s.doc.name;
+    // Only a real change touches the design (an undo step, unsaved changes).
+    if changed {
+        s.doc_mut().name = name;
+    }
+    s.user_named = true;
+    reply(cmd, RenameResult { name: s.doc.name.clone(), changed, param_warnings: Vec::new() })
 }
 
 fn remove(s: &mut Session, p: &Value) -> Result<Value> {
@@ -386,5 +420,23 @@ mod tests {
         assert_eq!(run(&mut s, "document.inspect", json!({}))["metadata"], json!({}));
         run(&mut s, "document.metadata.set", json!({"key": "revision", "value": "C"}));
         assert_eq!(run(&mut s, "document.inspect", json!({}))["metadata"], json!({"revision": "C"}));
+    }
+
+    #[test]
+    fn rename_names_the_design_in_one_undo_step() {
+        let mut s = Session::default();
+        let before = s.doc.name.clone();
+        let r = run(&mut s, "document.rename", json!({"name": "  Bracket  "}));
+        assert_eq!((r["name"].as_str(), r["changed"].as_bool()), (Some("Bracket"), Some(true)), "{r}");
+        assert_eq!(s.doc.name, "Bracket");
+        assert!(s.user_named, "a name the user typed is kept by Save As");
+        let again = run(&mut s, "document.rename", json!({"name": "Bracket"}));
+        assert_eq!(again["changed"].as_bool(), Some(false), "{again}");
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.doc.name, before);
+        for name in [json!(""), json!("   "), json!("a\nb"), json!("x".repeat(201)), json!(5)] {
+            assert!(s.execute("document.rename", &json!({ "name": name })).is_err(), "{name} is refused");
+        }
+        assert_eq!(s.doc.name, before, "a refused name changes nothing");
     }
 }

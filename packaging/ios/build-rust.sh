@@ -62,6 +62,15 @@ copy_docs "$RESOURCES/Licenses"
 test -f "$PLIST" || { echo "error: Xcode has not written $PLIST yet" >&2; exit 1; }
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SHORT_VERSION" -c "Set :CFBundleVersion $SHORT_VERSION" \
   -c "Set :SolidCraftVersion $VERSION" "$PLIST"
+# A build signed for iCloud shows its folder in the Files app as iCloud Drive > SolidCraft.
+if [ -n "${SOLIDCRAFT_ICLOUD_CONTAINER:-}" ]; then
+  container="$SOLIDCRAFT_ICLOUD_CONTAINER"
+  /usr/libexec/PlistBuddy -c "Delete :NSUbiquitousContainers" "$PLIST" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :NSUbiquitousContainers dict" -c "Add :NSUbiquitousContainers:$container dict" \
+    -c "Add :NSUbiquitousContainers:$container:NSUbiquitousContainerIsDocumentScopePublic bool true" \
+    -c "Add :NSUbiquitousContainers:$container:NSUbiquitousContainerName string SolidCraft" \
+    -c "Add :NSUbiquitousContainers:$container:NSUbiquitousContainerSupportedFolderLevels string Any" "$PLIST"
+fi
 
 # Check the bundle as the iPad gets it (Xcode signs it next).
 plutil -lint "$PLIST"

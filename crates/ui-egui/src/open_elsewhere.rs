@@ -45,8 +45,14 @@ fn wanted(app: &SolveApp) -> BTreeSet<String> {
         .chain(app.docs.background())
         .filter(|s| !s.read_only)
         .filter_map(|s| s.path.clone())
-        .filter(|p| solidcraft_engine::io::is_design_path(p))
+        .filter(|p| solidcraft_engine::io::is_design_path(p) && !(cfg!(target_os = "ios") && in_icloud_drive(p)))
         .collect()
+}
+
+/// In iCloud Drive every refresh of a lock would be uploaded, and iPadOS stops an app without
+/// letting it remove its locks: the iPad keeps none there. Save still asks when the file changed.
+fn in_icloud_drive(path: &str) -> bool {
+    path.contains("/Mobile Documents/")
 }
 
 /// Take a lock for each design just opened or saved under a new name, drop the ones no longer

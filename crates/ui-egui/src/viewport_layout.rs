@@ -182,7 +182,11 @@ impl Layout {
             .and_then(|region| {
                 region.place_footprint(
                     Size { width: extent, height: extent },
-                    Point { x: viewport.right() - extent / 2.0 - clearance, y: viewport.top() + extent / 2.0 + clearance },
+                    // The iPad keeps the view cube at the top left, beside the mode card.
+                    Point {
+                        x: if cfg!(target_os = "ios") { viewport.left() + crate::toolbar::ipad_left_clearance() + extent / 2.0 } else { viewport.right() - extent / 2.0 - clearance },
+                        y: viewport.top() + extent / 2.0 + if cfg!(target_os = "ios") { solidcraft_theme::Tokens::get().space_8 } else { clearance },
+                    },
                     clearance,
                 )
             })
@@ -257,7 +261,7 @@ impl Layout {
         // The axis view starts below the pair while it is shown.
         let top = if confirm.is_positive() { confirm.bottom() + CORNER_GAP } else { available.top() };
         let axis_size = super::viewport::axis_view_size(style);
-        let axis_left = |size| available.right() - size;
+        let axis_left = |size| if cfg!(target_os = "ios") { available.left() + crate::toolbar::ipad_left_clearance() } else { available.right() - size };
         let top = below_bar(Rect::from_min_size(pos2(axis_left(axis_size), top), vec2(axis_size, axis_size))).top();
         let mut axis_view = if available.width() >= axis_size && available.bottom() - top >= axis_size {
             Rect::from_min_size(pos2(axis_left(axis_size), top), vec2(axis_size, axis_size))

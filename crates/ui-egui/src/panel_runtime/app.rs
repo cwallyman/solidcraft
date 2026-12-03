@@ -1465,6 +1465,15 @@ pub(crate) fn finish_app_host(app: &mut crate::SolveApp, ui: &mut egui::Ui) {
 
 impl crate::SolveApp {
     pub(crate) fn prepare_workspace_panels(&mut self, ui: &egui::Ui, render_domain: egui::Rect, visible: bool) -> bool {
+        // The iPad's side cards run down past the home indicator, nearly to the screen's foot,
+        // as its canvas does.
+        let render_domain = if cfg!(target_os = "ios") && !self.embedded {
+            let mut domain = render_domain;
+            domain.max.y = domain.max.y.max(ui.ctx().viewport_rect().bottom());
+            domain
+        } else {
+            render_domain
+        };
         let mut placement = render_domain;
         let status_bar = if crate::status_bar::shown(self) {
             let height = crate::status_bar::HEIGHT.min(placement.height().max(0.0));
@@ -1474,7 +1483,9 @@ impl crate::SolveApp {
         } else {
             None
         };
-        let cards = if !self.embedded {
+        // The iPad has no ribbon: side cards run from the top of the view.
+        let ipad = cfg!(target_os = "ios");
+        let cards = if !self.embedded && !ipad {
             let cards = crate::toolbar::shell_cards(self, placement);
             placement.min.y = cards.bottom.min(placement.bottom()).max(placement.top());
             vec![cards.workspace, cards.ribbon]
@@ -1485,7 +1496,7 @@ impl crate::SolveApp {
         placement.min.x += gap.min(placement.width() / 2.0);
         placement.max.x -= gap.min(placement.width());
         placement.max.y -= gap.min(placement.height());
-        if self.embedded {
+        if self.embedded || ipad {
             placement.min.y += gap.min(placement.height());
         }
         let chrome: Vec<_> = cards
@@ -1568,6 +1579,12 @@ impl crate::SolveApp {
                 self.agent_chat.window_placed = false;
             }
         }
+        // The iPad's floating cards step aside from last frame's History and Browser cards, where
+        // they were drawn: a sliding card carries the cards beside it along.
+        let slid = |rect: Option<egui::Rect>, instance: &str| {
+            rect.map(|r| r.translate(egui::vec2(crate::panel_runtime::ipad_slide_x(ui.ctx(), instance), 0.0)))
+        };
+        self.shell.ipad_sides = [slid(self.shell.history, "history"), slid(self.shell.browser, "browser")];
         self.shell.browser = None;
         self.shell.history = None;
         self.shell.workspace_panels.clear();
@@ -1577,8 +1594,15 @@ impl crate::SolveApp {
         self.shell.content = Some(render_domain);
         if render_domain.is_positive() && render_domain.is_finite() {
             crate::preview::update(self, ui.ctx());
-            let mut scene = ui.new_child(egui::UiBuilder::new().id_salt("universal_panel_viewport").max_rect(render_domain));
-            scene.set_clip_rect(scene.clip_rect().intersect(render_domain));
+            // On iPad the canvas runs under the status bar and the home indicator, edge to edge;
+            // the cards and panels keep to the safe area (`shell.content`).
+            let scene_rect = if cfg!(target_os = "ios") && !self.embedded { ui.ctx().viewport_rect() } else { render_domain };
+            let mut scene = ui.new_child(egui::UiBuilder::new().id_salt("universal_panel_viewport").max_rect(scene_rect));
+            if scene_rect == render_domain {
+                scene.set_clip_rect(scene.clip_rect().intersect(render_domain));
+            } else {
+                scene.set_clip_rect(scene_rect);
+            }
             self.show_workspace(&mut scene);
         } else {
             self.viewport.rect = None;
@@ -1587,7 +1611,9 @@ impl crate::SolveApp {
         // Chrome paints and receives input above the full-domain scene. Its
         // measured rectangles affect usable space, never the camera projection.
         crate::status_bar::show(self, ui);
-        if !self.embedded {
+        if cfg!(target_os = "ios") && !self.embedded {
+            crate::toolbar::ipad_tool_panel(self, ui);
+        } else if !self.embedded {
             crate::toolbar::toolbar(self, ui);
         }
         crate::ui_kit::Container::new(ui.ctx(), crate::ui_kit::Surface::Viewport)

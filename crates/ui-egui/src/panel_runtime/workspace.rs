@@ -2460,6 +2460,10 @@ impl PanelHost for WorkspaceContentHost<'_> {
         });
         let content_context = paint_context.as_ref().unwrap_or(context);
         let start = self.drag_cards.as_ref().map(|_| shape_count(self.ui.ctx(), layer));
+        // The iPad's Browser and History cards slide in from their side when they open.
+        let ipad_slide = ipad_slide_offset(self.ui.ctx(), panel_id, section).map(|offset| (offset, shape_count(self.ui.ctx(), layer)));
+        // ... and are as wide as the text in them.
+        let ipad_fit_from = ipad_side_card(section).then(|| shape_count(self.ui.ctx(), layer));
         ui_kit::panel_host_surface(
             self.ui,
             panel_id,
@@ -2510,6 +2514,11 @@ impl PanelHost for WorkspaceContentHost<'_> {
                         continue;
                     }
                     if tab_drop.is_some() && matches!(target, HostPointerTarget::Tab { .. } | HostPointerTarget::TabOverflow { .. }) {
+                        continue;
+                    }
+                    // The iPad's Browser and History cards open and close from their buttons:
+                    // no panel menu or collapse control in their headers.
+                    if ipad_side_card(section) && matches!(target, HostPointerTarget::Menu { .. } | HostPointerTarget::Collapse { .. }) {
                         continue;
                     }
                     let data = pointer_instance(target).and_then(|instance| self.metadata.get(instance));
@@ -2850,6 +2859,13 @@ impl PanelHost for WorkspaceContentHost<'_> {
                     {
                         let horizontal = !matches!(edge, HostResizeEdge::Left | HostResizeEdge::Right);
                         let extent = if horizontal { paint_section.outer.size.height } else { paint_section.outer.size.width };
+                        if !horizontal && ipad_side_card(section) {
+                            // A visible handle on the iPad card's inner edge: drag it to widen the card.
+                            let t = solidcraft_theme::Tokens::get();
+                            let sash = egui_rect(control.bounds).translate(chrome_offset);
+                            let pill = egui::Rect::from_center_size(sash.center(), egui::vec2(t.space_4 + 1.0, t.control_height * 1.5));
+                            ui.painter().rect_filled(pill, t.radius_sm, t.text_dim);
+                        }
                         ui_kit::panel_host_sash(
                             ui,
                             control.id,
@@ -2879,6 +2895,12 @@ impl PanelHost for WorkspaceContentHost<'_> {
                 }
             },
         );
+        if let Some(from) = ipad_fit_from {
+            ipad_measure_fit(self.ui.ctx(), layer, from, section);
+        }
+        if let Some((offset, from)) = ipad_slide {
+            translate_shapes(self.ui.ctx(), layer, from, offset);
+        }
         if let (Some(cards), Some(start)) = (self.drag_cards.as_mut(), start) {
             let end = shape_count(self.ui.ctx(), layer);
             if start < end {
@@ -2887,6 +2909,128 @@ impl PanelHost for WorkspaceContentHost<'_> {
         }
         if let Some(reason) = failure { Err(reason) } else { Ok(()) }
     }
+}
+
+/// How long an iPad side card takes to slide in or out, in seconds.
+pub(crate) const IPAD_SLIDE_SECONDS: f64 = 0.22;
+
+/// The iPad's Browser or History card.
+fn ipad_side_card(section: &HostSection) -> bool {
+    cfg!(target_os = "ios") && matches!(section.instance.0.as_str(), "browser" | "history")
+}
+
+/// Where the iPad keeps the time an iPad side card started closing (`toolbar::ipad_tool_panel`
+/// closes it when the slide has finished).
+pub(crate) fn ipad_closing_id(instance: &str) -> egui::Id {
+    egui::Id::unique(("sc_ipad_closing", instance))
+}
+
+/// Where the iPad keeps how far its Browser or History card was drawn from its place on the
+/// last frame, so the floating cards beside it move with it while it slides.
+fn ipad_slide_x_id(instance: &str) -> egui::Id {
+    egui::Id::unique(("sc_ipad_slide_x", instance))
+}
+
+/// How far the iPad's Browser or History card was drawn from its place on the last frame
+/// (negative: towards the left).
+pub(crate) fn ipad_slide_x(ctx: &egui::Context, instance: &str) -> f32 {
+    ctx.data(|d| d.get_temp::<f32>(ipad_slide_x_id(instance))).unwrap_or(0.0)
+}
+
+/// While an iPad Browser or History card is sliding in or out: how far it is from its place,
+/// towards its own side. `None` elsewhere and while it rests in place.
+fn ipad_slide_offset(ctx: &egui::Context, panel_id: egui::Id, section: &HostSection) -> Option<egui::Vec2> {
+    if !ipad_side_card(section) {
+        return None;
+    }
+    let offset = ipad_slide_progress(ctx, panel_id, section);
+    let x = offset.map_or(0.0, |o| o.x);
+    ctx.data_mut(|d| d.insert_temp(ipad_slide_x_id(&section.instance.0), x));
+    offset
+}
+
+fn ipad_slide_progress(ctx: &egui::Context, panel_id: egui::Id, section: &HostSection) -> Option<egui::Vec2> {
+    let sign = match section.zone {
+        Zone::Left => -1.0,
+        Zone::Right => 1.0,
+        _ => return None,
+    };
+    let key = panel_id.with("ipad_slide");
+    let frame = ctx.cumulative_frame_nr();
+    let now = ctx.input(|i| i.time);
+    // A card not painted on the previous frame has just opened.
+    let (last, opened) = ctx.data(|d| d.get_temp::<(u64, f64)>(key)).unwrap_or((0, now));
+    let opened = if last.saturating_add(1) < frame { now } else { opened };
+    ctx.data_mut(|d| d.insert_temp(key, (frame, opened)));
+    let travel = egui_rect(section.outer).width() + solidcraft_theme::Tokens::get().space_8;
+    if let Some(closing) = ctx.data(|d| d.get_temp::<f64>(ipad_closing_id(&section.instance.0))) {
+        // Closing: ease in, leaving towards the edge.
+        let progress = ((now - closing) / IPAD_SLIDE_SECONDS).clamp(0.0, 1.0) as f32;
+        ctx.request_repaint();
+        return Some(egui::vec2(sign * travel * progress * progress, 0.0));
+    }
+    let progress = ((now - opened) / IPAD_SLIDE_SECONDS).clamp(0.0, 1.0) as f32;
+    if progress >= 1.0 {
+        return None;
+    }
+    ctx.request_repaint();
+    // Ease out: fast at first, settling into place.
+    let remaining = (1.0 - progress).powi(3);
+    Some(egui::vec2(sign * travel * remaining, 0.0))
+}
+
+/// Where the iPad keeps the width its Browser or History card's text asks for.
+pub(crate) fn ipad_fit_id(instance: &str) -> egui::Id {
+    egui::Id::unique(("sc_ipad_fit", instance))
+}
+
+/// How wide an iPad side card's body text wants the card: the right end of its widest row,
+/// plus room for the row's trailing icons; wider when a row's text is cut short.
+fn ipad_measure_fit(ctx: &egui::Context, layer: egui::LayerId, from: usize, section: &HostSection) {
+    let t = solidcraft_theme::Tokens::get();
+    let outer = egui_rect(section.outer);
+    let body_top = egui_rect(section.header).bottom();
+    let mut right = outer.left();
+    let mut elided = false;
+    fn visit(shape: &egui::Shape, body_top: f32, right: &mut f32, elided: &mut bool) {
+        match shape {
+            egui::Shape::Text(text) => {
+                let rect = shape.visual_bounding_rect();
+                if rect.is_finite() && rect.top() >= body_top {
+                    *right = right.max(rect.right());
+                    *elided |= text.galley.elided;
+                }
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| visit(shape, body_top, right, elided)),
+            _ => {}
+        }
+    }
+    ctx.graphics(|graphics| {
+        let Some(list) = graphics.get(layer) else { return };
+        for clipped in list.all_entries().skip(from) {
+            visit(&clipped.shape, body_top, &mut right, &mut elided);
+        }
+    });
+    if right <= outer.left() {
+        return;
+    }
+    // The Browser's rows end in their key and eye buttons; History's in a warning mark.
+    let trailing = if section.instance.0 == "browser" { t.control_height * 2.0 + t.space_16 } else { t.control_height + t.space_8 };
+    let width = if elided { outer.width() + t.control_height * 2.0 } else { right - outer.left() + trailing };
+    ctx.data_mut(|d| d.insert_temp(ipad_fit_id(&section.instance.0), width));
+}
+
+/// Move the shapes painted on `layer` since `from` by `offset`, clip and all.
+fn translate_shapes(ctx: &egui::Context, layer: egui::LayerId, from: usize, offset: egui::Vec2) {
+    ctx.graphics_mut(|graphics| {
+        let Some(list) = graphics.get_mut(layer) else { return };
+        let end = list.next_idx().0;
+        let moved: Vec<_> = list.all_entries().skip(from).take(end.saturating_sub(from)).cloned().collect();
+        for (index, egui::epaint::ClippedShape { clip_rect, mut shape, .. }) in (from..end).zip(moved) {
+            shape.translate(offset);
+            list.set(egui::layers::ShapeIdx(index), clip_rect.translate(offset), shape);
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]

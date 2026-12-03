@@ -19,6 +19,8 @@ pub(crate) struct State {
     pub workspace_panels: std::collections::BTreeMap<&'static str, Rect>,
     pub browser: Option<Rect>,
     pub history: Option<Rect>,
+    /// Last frame's History and Browser cards: the iPad's floating cards step aside from them.
+    pub ipad_sides: [Option<Rect>; 2],
     pub content: Option<Rect>,
     /// The status bar along the window's bottom edge, while it is shown (#7243).
     pub status_bar: Option<Rect>,

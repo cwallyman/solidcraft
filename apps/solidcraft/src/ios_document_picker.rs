@@ -5,11 +5,12 @@
 //! iPad, a file provider. Save picks the folder to save in; the design is written there under the
 //! name SolidCraft gives it, numbered when a file of that name is there already, as iPadOS has no
 //! save dialog an app can name a file in. The app may read and write what was picked for as long
-//! as it runs (`startAccessingSecurityScopedResource`).
+//! as it runs (`startAccessingSecurityScopedResource`), and again in later runs through a bookmark
+//! of it ([`resolve`], kept by `ios_files`).
 //!
-//! The picker answers through a delegate, an Objective-C object SolidCraft defines; defining one
-//! and asking for access to a picked file have no safe API, hence the `unsafe_code` allowance on
-//! [`PickerDelegate`] and [`answer`] (`open_documents.rs` adds a method to winit's macOS delegate
+//! The picker answers through a delegate, an Objective-C object SolidCraft defines; defining one,
+//! asking for access to a picked file and resolving a bookmark have no safe API, hence the
+//! `unsafe_code` allowance on [`PickerDelegate`], [`answer`] and [`resolve`] (`open_documents.rs` adds a method to winit's macOS delegate
 //! similarly).
 
 use std::cell::RefCell;
@@ -22,7 +23,7 @@ use std::task::{Context, Poll, Waker};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
-use objc2_foundation::{NSArray, NSString, NSURL};
+use objc2_foundation::{NSArray, NSData, NSString, NSURL, NSURLBookmarkCreationOptions, NSURLBookmarkResolutionOptions};
 // The picker's type-identifier form (`initWithDocumentTypes:inMode:`) is deprecated; its
 // content-type form takes a UTType, from a crate SolidCraft doesn't build.
 #[allow(deprecated)]
@@ -166,11 +167,43 @@ fn answer(url: &NSURL, pick: &Pick) -> Option<String> {
     // opened from it can be saved again later.
     let _ = unsafe { url.startAccessingSecurityScopedResource() };
     let picked = PathBuf::from(url.path()?.to_string());
+    if let Some(bookmark) = bookmark(url) {
+        crate::ios_files::remember(&picked, bookmark);
+    }
     let path = match pick {
         Pick::File | Pick::Folder => picked,
         Pick::SaveIn { name } => unused_name(&picked, name),
     };
     Some(path.to_string_lossy().into_owned())
+}
+
+/// A bookmark of `url`: on iPadOS it keeps the access the picker gave.
+fn bookmark(url: &NSURL) -> Option<Vec<u8>> {
+    match url.bookmarkDataWithOptions_includingResourceValuesForKeys_relativeToURL_error(NSURLBookmarkCreationOptions(0), None, None) {
+        Ok(data) => Some(data.to_vec()),
+        Err(e) => {
+            log::warn!("picked file not remembered: {}", e.localizedDescription());
+            None
+        }
+    }
+}
+
+/// The path `bookmark` leads to now, with access to it for as long as the app runs, and a new
+/// bookmark when this one is out of date. Slow when a file provider is: never on the window's thread.
+#[allow(unsafe_code)]
+pub fn resolve(bookmark_data: &[u8]) -> Option<(PathBuf, Option<Vec<u8>>)> {
+    let data = NSData::with_bytes(bookmark_data);
+    let options = NSURLBookmarkResolutionOptions::WithoutUI | NSURLBookmarkResolutionOptions::WithoutMounting;
+    let mut stale = objc2::runtime::Bool::NO;
+    // SAFETY: `stale` is a valid pointer for the whole call.
+    let url = unsafe { NSURL::URLByResolvingBookmarkData_options_relativeToURL_bookmarkDataIsStale_error(&data, options, None, &mut stale) };
+    let url = url.map_err(|e| log::warn!("a picked file can't be reached: {}", e.localizedDescription())).ok()?;
+    // SAFETY: the URL comes from a security-scoped bookmark; the access is never given back, as in
+    // [`answer`].
+    let _ = unsafe { url.startAccessingSecurityScopedResource() };
+    let path = PathBuf::from(url.path()?.to_string());
+    let renewed = if stale.as_bool() { bookmark(&url) } else { None };
+    Some((path, renewed))
 }
 
 /// `name` in `folder`, numbered ("Part 2.sc") when a file of that name is there already.
@@ -219,6 +252,12 @@ fn show(pick: Pick, slot: &Shared) -> Option<()> {
     #[allow(deprecated)]
     let picker =
         UIDocumentPickerViewController::initWithDocumentTypes_inMode(UIDocumentPickerViewController::alloc(mtm), &types, UIDocumentPickerMode::Open);
+    // A new design goes in iCloud Drive › SolidCraft unless another folder is chosen.
+    if let Pick::SaveIn { .. } = pick
+        && let Some(folder) = crate::ios_files::icloud_folder()
+    {
+        picker.setDirectoryURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(&folder.to_string_lossy()))));
+    }
     let delegate = PickerDelegate::new(mtm, Ivars { pick, slot: slot.clone() });
     picker.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     DELEGATE.with(|kept| kept.try_borrow_mut().map(|mut kept| *kept = Some(delegate)).ok())?;
