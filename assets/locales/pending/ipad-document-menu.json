@@ -1,0 +1,18 @@
+{
+  "en": {
+    "cmd.document_rename": "Rename Design",
+    "ui.ipad_menu.export": "Export",
+    "ui.ipad_menu.import": "Import",
+    "ui.ipad_menu.more": "More",
+    "ui.ipad_menu.rename_tip": "Double-tap to rename",
+    "ui.ipad_menu.tie_ends": "Tie loose ends ({count})"
+  },
+  "de": {
+    "cmd.document_rename": "Design umbenennen",
+    "ui.ipad_menu.export": "Exportieren",
+    "ui.ipad_menu.import": "Importieren",
+    "ui.ipad_menu.more": "Mehr",
+    "ui.ipad_menu.rename_tip": "Zum Umbenennen doppelt tippen",
+    "ui.ipad_menu.tie_ends": "Lose Enden verbinden ({count})"
+  }
+}

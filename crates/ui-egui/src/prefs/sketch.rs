@@ -143,13 +143,16 @@ fn drawing(app: &mut SolveApp, ui: &mut egui::Ui) {
         columns.with_layout(egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
             ui.spacing_mut().item_spacing.x = gap;
             ui.allocate_ui_with_layout(egui::vec2(left, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                check(
-                    ui,
-                    "line_drag_draws_one",
-                    "prefs.line_drag_draws_one",
-                    Some("prefs.line_drag_draws_one_note"),
-                    &mut app.preferences.line_drag_draws_one,
-                );
+                // On iPad a drag always draws the line, so there is nothing to choose.
+                if !cfg!(target_os = "ios") {
+                    check(
+                        ui,
+                        "line_drag_draws_one",
+                        "prefs.line_drag_draws_one",
+                        Some("prefs.line_drag_draws_one_note"),
+                        &mut app.preferences.line_drag_draws_one,
+                    );
+                }
                 check(
                     ui,
                     "line_hover_tangent_arc",

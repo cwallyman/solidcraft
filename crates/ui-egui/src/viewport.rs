@@ -167,6 +167,8 @@ pub struct ViewportState {
     /// way (#2448): the release places the first point instead and the shape goes on by clicks,
     /// rather than a sliver of a shape.
     pub(crate) draw_drag: Option<Pos2>,
+    /// The shape just drawn, whose size boxes stay beside it (iPad, `sketch_drawn`).
+    pub(crate) drawn: Option<Box<crate::sketch_drawn::Drawn>>,
     /// The draw-drag release above already placed or kept the tool's point this frame: ignore
     /// egui's ordinary `clicked` for the same release so a second on-click cannot finish the
     /// shape (or wipe its Diameter box) when the centre is an existing sketch point (#8899).
@@ -1283,6 +1285,31 @@ const SS_SETTLE: f64 = 0.25;
 /// How far (screen points) a press must be dragged for its release to draw a rectangle, circle
 /// or polygon (#1630); a shorter drag is a click that moved on the way (#2448).
 const DRAW_DRAG_MIN: f32 = 24.0;
+
+/// Where the pointer is, or where it was let go in this frame. On iPad a Pencil's lift takes the
+/// pointer away in the same frame as its release, so a drag's end is read from the release.
+fn drag_pos(ui: &egui::Ui) -> Option<Pos2> {
+    ui.input(|i| {
+        i.pointer.latest_pos().or_else(|| if cfg!(target_os = "ios") { i.pointer.interact_pos() } else { None })
+    })
+}
+
+/// Whether a press, a drag and the release place the running tool's first two points. Two-point
+/// shapes always (#1630) and the Line by preference (#7247); on iPad the Line always, and the
+/// first two points of every other drawing tool that takes a set number of points.
+fn drag_draws(app: &SolveApp) -> bool {
+    use crate::tools::Kind;
+    let Some(t) = app.tool.as_ref().filter(|t| t.pts.is_empty()) else { return false };
+    match t.kind {
+        Kind::Draw(2) => true,
+        _ if t.cmd == "sketch.line" && !cfg!(target_os = "ios") => app.preferences.line_drag_draws_one,
+        // A 3D sketch keeps its points elsewhere (`sketch3d`): there a drag is still a click.
+        _ if !cfg!(target_os = "ios") || crate::sketch3d::drawing(app) => false,
+        Kind::Draw(n) => t.cmd == "sketch.line" || n >= 2,
+        Kind::Ext => crate::sketch_tools::takes_points(t.cmd).is_some_and(|n| n >= 2),
+        _ => false,
+    }
+}
 
 /// The display plan the model scene draws `b` from on the GPU, or `None` when its faces are built
 /// here from the reference mesh. Opaque shaded bodies (`opaque`: not faded, and no see-through
@@ -5568,6 +5595,9 @@ pub(crate) fn section_clip(
 
 /// Space kept free at the top right of the viewport for the axis view (docked dialogs start below).
 pub(crate) fn axis_view_size(style: crate::prefs::NavigatorStyle) -> f32 {
+    if cfg!(target_os = "ios") {
+        return IPAD_AXIS_VIEW_SIZE;
+    }
     match style {
         crate::prefs::NavigatorStyle::Axes => 116.0,
         crate::prefs::NavigatorStyle::Custom => navigator_controls::SIZE,
@@ -5575,6 +5605,10 @@ pub(crate) fn axis_view_size(style: crate::prefs::NavigatorStyle) -> f32 {
 }
 // Keep command panels anchored independently of the navigator's display size.
 pub const AXIS_VIEW_CLEARANCE: f32 = 168.0;
+/// The iPad's smaller view cube, at the top left beside the mode card.
+const IPAD_AXIS_VIEW_SIZE: f32 = 88.0;
+/// The compass drawn to fit [`IPAD_AXIS_VIEW_SIZE`].
+const IPAD_COMPASS_SCALE: f32 = 0.7;
 
 /// Axis length as a multiple of the origin plane size (solid part 1, dashed beyond).
 pub(crate) const AXIS_LEN: f64 = 1.8;
@@ -7870,7 +7904,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     // A tool's click that moved on the way (#2448) clicks where the button is let go.
     if app.viewport.tool_click && resp.drag_stopped() {
         app.viewport.tool_click = false;
-        if let Some(p) = ui.input(|i| i.pointer.latest_pos()).filter(|p| rect.contains(*p))
+        if let Some(p) = drag_pos(ui).filter(|p| rect.contains(*p))
             && app.tool.is_some()
         {
             crate::tools::on_hover(app, &proj, p, mods.shift);
@@ -7881,7 +7915,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     // even over the shape's own dimension box, which rides along beside the pointer.
     app.viewport.draw_drag_handled = false;
     if let Some(from) = app.viewport.draw_drag {
-        let at = ui.input(|i| i.pointer.latest_pos()).filter(|p| rect.contains(*p) && !crate::shell::covered(app, *p));
+        let at = drag_pos(ui).filter(|p| rect.contains(*p) && !crate::shell::covered(app, *p));
         if resp.drag_stopped() || !primary_down {
             app.viewport.draw_drag = None;
             if let Some(p) = at
@@ -7895,8 +7929,9 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
                 // boxes. Clearing and re-clicking used to wipe the Diameter box on release.
                 let keep_first = p.distance(from) < DRAW_DRAG_MIN || matches!((first, release.as_ref()), (Some(a), Some((b, _))) if a == *b);
                 if keep_first {
+                    // An extra tool's first point was checked where it was pressed: it stays.
                     if let Some(pt) = release
-                        && let Some(t) = app.tool.as_mut()
+                        && let Some(t) = app.tool.as_mut().filter(|t| t.kind != crate::tools::Kind::Ext)
                     {
                         t.pts = vec![pt];
                         crate::sketch_dims::keep_stage_one(t);
@@ -7995,11 +8030,8 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
         // Rectangles, circles and polygons also draw by press, drag and release (#1630): the press
         // places the first point as a click there would, the release the second. So does a line
         // with Preferences › Sketch › "Press and drag draws one line" (#7247).
-        let line_drag = app.preferences.line_drag_draws_one;
-        let two_point_start = app
-            .tool
-            .as_ref()
-            .is_some_and(|t| t.pts.is_empty() && (matches!(t.kind, crate::tools::Kind::Draw(2)) || (line_drag && t.cmd == "sketch.line")));
+        // On iPad the other drawing tools do too (`drag_draws`).
+        let two_point_start = drag_draws(app);
         if two_point_start
             && !held
             && primary_nav.is_none()
@@ -10214,8 +10246,8 @@ fn overlays(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         }
     }
     loose_end_markers(sk, &ss.ends, &ss.plane, painter, proj, &v);
-    // Sketch status, unless the status bar shows it (#7243).
-    if let Some(r) = app.viewport.layout.as_ref().map(|l| l.content).filter(|_| !crate::status_bar::shown(app)) {
+    // Sketch status, unless the status bar shows it (#7243). The iPad leaves the canvas clear.
+    if let Some(r) = app.viewport.layout.as_ref().map(|l| l.content).filter(|_| !cfg!(target_os = "ios") && !crate::status_bar::shown(app)) {
         let status = if !ss.report.shown_ok() {
             solidcraft_ui_text::tr("sketch.status_conflict").to_string()
         } else if !crate::sketch_palette::has_geometry(sk) {
@@ -10494,6 +10526,14 @@ pub(crate) fn axis_rect(app: &SolveApp, rect: Rect) -> Rect {
     if !compass_enabled(app) {
         return Rect::NOTHING;
     }
+    if cfg!(target_os = "ios") {
+        // Top left, level with the mode card's top and just past it (inside the safe area: the
+        // canvas itself runs under the status bar).
+        let safe = crate::shell::content_rect(app, rect);
+        let left = safe.left() + crate::toolbar::ipad_side_offset(app, safe) + crate::toolbar::ipad_left_clearance();
+        let at = pos2(left, safe.top() + solidcraft_theme::Tokens::get().space_8);
+        return Rect::from_min_size(at, vec2(IPAD_AXIS_VIEW_SIZE, IPAD_AXIS_VIEW_SIZE));
+    }
     let axis = app
         .viewport
         .layout
@@ -10502,7 +10542,8 @@ pub(crate) fn axis_rect(app: &SolveApp, rect: Rect) -> Rect {
         .map(|layout| layout.axis_view)
         .unwrap_or_else(|| {
             let size = axis_view_size(crate::view_gizmo::style(app));
-            Rect::from_min_size(pos2(rect.right() - size, rect.top()), vec2(size, size))
+            let left = if cfg!(target_os = "ios") { rect.left() + crate::toolbar::ipad_left_clearance() } else { rect.right() - size };
+            Rect::from_min_size(pos2(left, rect.top()), vec2(size, size))
         });
     // The edge bar leaves the native caption controls visible over the canvas.
     app.shell.top_bar_overlays[2].filter(|caption| caption.intersects(axis)).map_or(axis, |caption| {
@@ -10626,6 +10667,7 @@ fn signed_axis_view(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect) {
         orbiting,
         snap_hint: !app.preferences.free_orbit,
         home_label: solidcraft_ui_text::tr_label("Home view").to_owned(),
+        scale: if cfg!(target_os = "ios") { IPAD_COMPASS_SCALE } else { 1.0 },
     };
     // The compass returns a tip or Home; its drag came from `axis_view_orbit` above.
     match crate::view_compass::show(ui, &compass) {

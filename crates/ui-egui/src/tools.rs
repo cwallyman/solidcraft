@@ -604,6 +604,8 @@ pub fn place(app: &mut SolveApp, p: (Vec2, Option<String>)) {
         app.tool = Some(tool);
         return;
     }
+    let mark = crate::sketch_drawn::mark(app, &tool);
+    let at = p.clone();
     tool.lined.push((p.0, crate::sketch_tools::lined_at(p.0)));
     tool.pts.push(p);
     let before = crate::sketch_tools::point_ids(app);
@@ -672,6 +674,7 @@ pub fn place(app: &mut SolveApp, p: (Vec2, Option<String>)) {
             }
         }
     }
+    crate::sketch_drawn::placed(app, mark, &at, tool.pts.len());
     app.tool = Some(tool);
 }
 

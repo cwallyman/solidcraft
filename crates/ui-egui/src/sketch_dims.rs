@@ -717,6 +717,7 @@ pub fn restore_box_focus(app: &SolveApp, ctx: &egui::Context) {
 
 /// Draw the boxes of the active tool next to what they measure. Enter places the point.
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, proj: &Proj) {
+    crate::sketch_drawn::show(app, ui, proj);
     // Esc in a box ends the shape (the box had the keyboard, so the shortcut didn't see it).
     let in_box =
         app.tool.as_ref().is_some_and(|t| (0..t.dims.len()).any(|i| ui.ctx().memory(|m| m.had_focus_last_frame(egui::Id::unique(("sc_dim", i))))));
@@ -728,7 +729,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, proj: &Proj) {
     let Some(mut t) = app.tool.take() else { return };
     t.classic = app.preferences.construction_line_classic;
     sync(&mut t);
-    let place = if t.dims.is_empty() { None } else { boxes(app, ui, proj, &mut t) };
+    let place = if t.dims.is_empty() { None } else { boxes(app, ui, proj, &mut t, false) };
     if t.classic {
         crate::sketch_construction::line_type_switch(ui, &mut t);
     }
@@ -738,7 +739,9 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, proj: &Proj) {
     }
 }
 
-fn boxes(app: &SolveApp, ui: &mut egui::Ui, proj: &Proj, t: &mut Tool) -> Option<Vec2> {
+/// The boxes of `t`, and the point to place. `drawn_shape`: its shape is already drawn, and one typed
+/// value is enough to draw it again (`sketch_drawn`).
+pub(crate) fn boxes(app: &SolveApp, ui: &mut egui::Ui, proj: &Proj, t: &mut Tool, drawn_shape: bool) -> Option<Vec2> {
     let tk = Tokens::get();
     let sid = app.session.active_sketch?;
     let st = crate::open_meshing::session_world(&app.session);
@@ -746,7 +749,8 @@ fn boxes(app: &SolveApp, ui: &mut egui::Ui, proj: &Proj, t: &mut Tool) -> Option
     // When the pointer is over the value box itself after releasing on a shared centre (#8899),
     // the tool may have no hover for a frame: still show the boxes from the first point.
     let hover = t.hover.clone().or_else(|| t.pts.last().map(|(p, id)| (*p + Vec2::X, id.clone())));
-    let e = shown(app, t, hover.as_ref()?);
+    // A drawn shape stays as it is until its typed size is taken: so do its boxes.
+    let e = if drawn_shape { hover.as_ref()?.0 } else { shown(app, t, hover.as_ref()?) };
     let px = 2.0 * app.cam.half_height() / f64::from(proj.rect.height().max(1.0));
     let lv = live(app, t, e, px);
     let focus = std::mem::take(&mut t.dims_focus);
@@ -977,7 +981,7 @@ fn boxes(app: &SolveApp, ui: &mut egui::Ui, proj: &Proj, t: &mut Tool) -> Option
                         r.request_focus();
                     }
                     drawn[i] = Some(r.rect);
-                    crate::sketch_dims_pad::open_on_tap(app.preferences.pencil_mode, &r, b, i, points);
+                    crate::sketch_dims_pad::open_on_tap(app.preferences.pencil_mode || drawn_shape, &r, b, i, points);
                     crate::sketch_dims_pad::hold_focus(ui, &r);
                     any_focused |= r.has_focus() || r.lost_focus();
                     if has_focus && ui.is_sizing_pass() {
@@ -1002,11 +1006,15 @@ fn boxes(app: &SolveApp, ui: &mut egui::Ui, proj: &Proj, t: &mut Tool) -> Option
         }
         ui.ctx().memory_mut(|memory| memory.request_focus(id));
     }
-    crate::sketch_dims_pad::show(ui, t, &drawn);
+    crate::sketch_dims_pad::show(ui, t, &drawn, drawn_shape);
     let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
     // A box waiting before the first click only places on Enter once it has the keyboard.
     let nothing = ui.ctx().memory(|m| m.focused().is_none()) && !(construction && t.pts.is_empty());
-    (pad_place || enter && (any_focused || nothing)).then_some(e)
+    let typed = !drawn_shape || t.dims.iter().any(|b| b.locked);
+    (pad_place || enter && typed && (any_focused || nothing && !drawn_shape)).then(|| match &hover {
+        Some(h) if drawn_shape => shown(app, t, h),
+        _ => e,
+    })
 }
 
 /// Place measured rectangle fields nearest their edge anchors, keeping the pointer and

@@ -20,6 +20,8 @@ struct Pad {
     before: (String, bool),
     /// No key pressed yet: the first replaces the shown value.
     fresh: bool,
+    /// Where the pad opened: it stays there while its box moves with the typed value.
+    at: Option<Pos2>,
 }
 
 fn pad_id() -> egui::Id {
@@ -58,13 +60,22 @@ pub(crate) fn take_place(ctx: &egui::Context) -> bool {
     ctx.data_mut(|d| d.remove_temp::<bool>(place_id())).unwrap_or(false)
 }
 
+/// Close the pad of a shape with `points` placed, whose boxes went.
+pub(crate) fn close(ctx: &egui::Context, points: usize) {
+    ctx.data_mut(|d| {
+        if d.get_temp::<Pad>(pad_id()).is_some_and(|pad| pad.points == points) {
+            d.remove_temp::<Pad>(pad_id());
+        }
+    });
+}
+
 /// Open the pad for box `index` (`b`, of a shape with `points` placed) when it was tapped in
 /// Pencil mode.
 pub(crate) fn open_on_tap(pencil_mode: bool, response: &egui::Response, b: &DimBox, index: usize, points: usize) {
     if !pencil_mode || !response.clicked() {
         return;
     }
-    let pad = Pad { index, points, before: (b.value.clone(), b.locked), fresh: true };
+    let pad = Pad { index, points, before: (b.value.clone(), b.locked), fresh: true, at: None };
     response.ctx.data_mut(|d| d.insert_temp(pad_id(), pad));
 }
 
@@ -114,8 +125,9 @@ fn press(pad: &mut Pad, b: &mut DimBox, key: Key) -> bool {
     false
 }
 
-/// Draw the pad beside its box (`boxes[i]` is where box `i` was drawn).
-pub(crate) fn show(ui: &egui::Ui, t: &mut Tool, boxes: &[Option<Rect>]) {
+/// Draw the pad beside its box (`boxes[i]` is where box `i` was drawn). OK places the point once
+/// every box has a value, or with `drawn` (the shape is drawn already) once any has.
+pub(crate) fn show(ui: &egui::Ui, t: &mut Tool, boxes: &[Option<Rect>], drawn: bool) {
     let ctx = ui.ctx().clone();
     let Some(mut pad) = ctx.data(|d| d.get_temp::<Pad>(pad_id())) else { return };
     let anchor = boxes.get(pad.index).copied().flatten();
@@ -131,6 +143,12 @@ pub(crate) fn show(ui: &egui::Ui, t: &mut Tool, boxes: &[Option<Rect>]) {
     let below = Pos2::new(anchor.left(), anchor.bottom() + tk.space_3);
     let at = if below.y + size.y <= screen.bottom() { below } else { Pos2::new(anchor.left(), anchor.top() - tk.space_3 - size.y) };
     let at = Pos2::new(at.x.clamp(screen.left(), (screen.right() - size.x).max(screen.left())), at.y.max(screen.top()));
+    // Kept where it opened, unless the screen no longer holds it there (a turned iPad).
+    let at = pad.at.filter(|at| screen.contains_rect(Rect::from_min_size(*at, size))).unwrap_or(at);
+    if pad.at != Some(at) {
+        pad.at = Some(at);
+        ctx.data_mut(|d| d.insert_temp(pad_id(), pad.clone()));
+    }
     let mut pressed = None;
     Container::new(&ctx, Surface::Canvas).area(egui::Id::unique("sc_dim_pad_area")).fixed_pos(at).order(egui::Order::Foreground).show(&ctx, |ui| {
         let frame = Container::popup_frame(ui.style()).inner_margin(egui::Margin::same(tk.space_8 as i8));
@@ -153,7 +171,7 @@ pub(crate) fn show(ui: &egui::Ui, t: &mut Tool, boxes: &[Option<Rect>]) {
     let Some(b) = t.dims.get_mut(pad.index) else { return };
     if press(&mut pad, b, k) {
         ctx.data_mut(|d| d.remove_temp::<Pad>(pad_id()));
-        if k == Key::Ok && t.dims.iter().all(|b| b.locked) {
+        if k == Key::Ok && (t.dims.iter().all(|b| b.locked) || drawn && t.dims.iter().any(|b| b.locked)) {
             ctx.data_mut(|d| d.insert_temp(place_id(), true));
         }
     } else {
@@ -170,7 +188,7 @@ mod tests {
         let mut b = DimBox::new("Length", Kind::Length);
         b.value = value.into();
         b.locked = locked;
-        (Pad { index: 0, points: 1, before: (value.into(), locked), fresh: true }, b)
+        (Pad { index: 0, points: 1, before: (value.into(), locked), fresh: true, at: None }, b)
     }
 
     #[test]

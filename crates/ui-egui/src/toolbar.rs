@@ -219,6 +219,594 @@ const APP_BAR_HANDLES: app_bar::Handles<'static> = app_bar::Handles {
     version: "titlebar:version",
 };
 
+/// Which iPad flyout is open: `mode` (the tab list) or a ribbon panel's name.
+fn ipad_open_id() -> egui::Id {
+    egui::Id::unique("sc_ipad_open_flyout")
+}
+
+fn ipad_open(ctx: &egui::Context) -> Option<String> {
+    ctx.data(|d| d.get_temp::<String>(ipad_open_id()))
+}
+
+fn ipad_set_open(ctx: &egui::Context, open: Option<String>) {
+    ctx.data_mut(|d| match open {
+        Some(open) => {
+            d.insert_temp(ipad_open_id(), open);
+        }
+        None => {
+            d.remove::<String>(ipad_open_id());
+        }
+    });
+}
+
+/// One floating iPad card at `pos` (its `pivot` corner), drawn with the shared chrome frame.
+/// Returns the card's rectangle so callers register it as covered.
+fn ipad_card(ctx: &egui::Context, id: &'static str, pos: egui::Pos2, pivot: Align2, add: impl FnOnce(&mut egui::Ui)) -> Rect {
+    let t = Tokens::get();
+    let host = Container::floating_card(Surface::Chrome);
+    let frame = host.frame(ctx, t.toolbar, crate::frame::Side::Left).inner_margin(t.space_4);
+    host.area(egui::Id::unique(id))
+        .fixed_pos(pos)
+        .pivot(pivot)
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing = vec2(t.space_4, t.space_4);
+            frame.show(ui, add).response.rect
+        })
+        .inner
+}
+
+/// The iPad's document card, centred at the top of `area` on the window's own layer, so the
+/// Browser and History cards (painted after it on that layer) pass over it.
+/// `width` is the card's content width, so the card can be centred before it is laid out.
+fn ipad_card_below(ui: &mut egui::Ui, area: Rect, width: f32, add: impl FnOnce(&mut egui::Ui)) -> Rect {
+    let t = Tokens::get();
+    let host = Container::floating_card(Surface::Chrome);
+    let frame = host.frame(ui.ctx(), t.toolbar, crate::frame::Side::Left).inner_margin(t.space_4);
+    // The frame's inner margin and stroke on each side.
+    let outer = width + (t.space_4 + 1.0) * 2.0;
+    let band = Rect::from_min_size(pos2(area.center().x - outer / 2.0, area.top()), vec2(outer, area.height()));
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt("ipad_document_card").max_rect(band).layout(egui::Layout::top_down(egui::Align::Min)));
+    child.spacing_mut().item_spacing = vec2(t.space_4, t.space_4);
+    frame.show(&mut child, add).response.rect
+}
+
+/// How far from the view's left edge the iPad view cube starts: past the mode card and a gap.
+pub(crate) fn ipad_left_clearance() -> f32 {
+    let t = Tokens::get();
+    // The card's margin, its column with the card's inner margin and stroke, then a gap.
+    t.space_8 + ipad_left_column_width() + t.space_4 * 2.0 + 2.0 + t.space_8
+}
+
+/// The left card's column: wide enough for the tab's name under the workspace button.
+fn ipad_left_column_width() -> f32 {
+    let t = Tokens::get();
+    t.control_height + t.space_8 + t.space_16
+}
+
+/// How far the iPad's left cards start from the view's left edge: past an open History card.
+pub(crate) fn ipad_side_offset(app: &SolveApp, view: Rect) -> f32 {
+    app.shell.ipad_sides[0]
+        .filter(|r| app.ui.show_timeline && r.center().x < view.center().x)
+        .map_or(0.0, |r| (r.right() - view.left()).max(0.0))
+}
+
+/// The Browser or History button on iPad: an open card slides out before it closes; a closed
+/// (or closing) one opens again at once.
+fn ipad_toggle_side(ctx: &egui::Context, shown: &mut bool, instance: &str) {
+    let id = crate::panel_runtime::ipad_closing_id(instance);
+    let closing = ctx.data(|d| d.get_temp::<f64>(id)).is_some();
+    if *shown && !closing {
+        let now = ctx.input(|i| i.time);
+        ctx.data_mut(|d| d.insert_temp(id, now));
+    } else {
+        *shown = true;
+        ctx.data_mut(|d| d.remove::<f64>(id));
+    }
+    ctx.request_repaint();
+}
+
+/// Close an iPad side card once its slide out has finished.
+fn ipad_finish_closing(ctx: &egui::Context, shown: &mut bool, instance: &str) {
+    let id = crate::panel_runtime::ipad_closing_id(instance);
+    let Some(started) = ctx.data(|d| d.get_temp::<f64>(id)) else { return };
+    let now = ctx.input(|i| i.time);
+    if !*shown || now - started >= crate::panel_runtime::IPAD_SLIDE_SECONDS {
+        *shown = false;
+        ctx.data_mut(|d| d.remove::<f64>(id));
+    } else {
+        ctx.request_repaint();
+    }
+}
+
+/// Fit the iPad's Browser and History cards to their text (as measured while they painted on
+/// the last frame), up to two fifths of the screen. Never wider than the text: a card dragged
+/// wider springs back. Dragged narrower, a card stays as narrow as it was left (for the rest of
+/// the session) and no longer widens for a name cut short.
+fn ipad_fit_sides(app: &mut SolveApp, ctx: &egui::Context, area: Rect) {
+    let t = Tokens::get();
+    let down = ctx.input(|i| i.pointer.any_down());
+    let pressed = ctx.input(|i| if i.pointer.any_pressed() { i.pointer.interact_pos() } else { None });
+    for (index, instance, shown) in [(0, "history", app.ui.show_timeline), (1, "browser", app.ui.show_browser)] {
+        let Some(card) = app.shell.ipad_sides[index].filter(|_| shown) else { continue };
+        let manual = egui::Id::unique(("sc_ipad_manual_width", instance));
+        let edge = if card.center().x < area.center().x { card.right() } else { card.left() };
+        if pressed.is_some_and(|at| (at.x - edge).abs() <= t.space_12 && at.y >= card.top() && at.y <= card.bottom()) {
+            ctx.data_mut(|d| d.insert_temp(manual, true));
+        }
+        let by_hand = ctx.data(|d| d.get_temp::<bool>(manual)).unwrap_or(false);
+        let sliding = crate::panel_runtime::ipad_slide_x(ctx, instance) != 0.0;
+        if down || sliding {
+            continue;
+        }
+        let Some(want) = ctx.data(|d| d.get_temp::<f32>(crate::panel_runtime::ipad_fit_id(instance))) else { continue };
+        let want = want.min(area.width() * 0.4).round();
+        let want = if by_hand { want.min(card.width()) } else { want };
+        // Once per new width: the layout keeps its own minimum, which may differ from `want`.
+        let sent = egui::Id::unique(("sc_ipad_fit_sent", instance));
+        let last = ctx.data(|d| d.get_temp::<f32>(sent));
+        if (want - card.width()).abs() > t.space_4 && last.is_none_or(|last| (last - want).abs() > t.space_4) {
+            ctx.data_mut(|d| d.insert_temp(sent, want));
+            if crate::panel_runtime::ipad_fit_width(app, instance, want).is_ok() {
+                ctx.request_repaint();
+            }
+        }
+    }
+}
+
+/// Whether the iPad's document menu (the title card's … button) is open.
+fn ipad_document_menu_open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("sc_ipad_document_menu"))).unwrap_or(false)
+}
+
+/// Open or close the iPad's document menu; the pass it opened on doesn't count as a tap outside.
+fn ipad_toggle_document_menu(ctx: &egui::Context, open: bool) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::unique("sc_ipad_document_menu"), open);
+        d.insert_temp(egui::Id::unique("sc_ipad_document_menu_opened"), pass);
+    });
+}
+
+/// While a sketch is open, the iPad menu's Sketch submenu: the sketch panel's status, options and
+/// line types, and the ways out of the sketch that have no button in the tool column. An option
+/// that is on carries a check.
+fn ipad_sketch_rows(app: &SolveApp) -> Vec<app_bar::FileRow> {
+    use app_bar::{FileItem, FileRow};
+    if app.session.active_sketch.is_none() && app.session.active_sheet_sketch.is_none() {
+        return Vec::new();
+    }
+    let item = |id: String, label: String, icon: &str, enabled: bool| {
+        FileRow::Item(FileItem { id, label, key: String::new(), icon: icon.to_string(), enabled })
+    };
+    // The kit draws the key "current" as a row's check mark.
+    let option = |id: String, label: String, on: bool| {
+        let key = if on { "current" } else { "" };
+        FileRow::Item(FileItem { id, label, key: key.to_string(), icon: String::new(), enabled: true })
+    };
+    let mut rows = Vec::new();
+    if crate::sketch_palette::editing(app) {
+        if let Some((status, loose)) = crate::sketch_palette::menu_status(app) {
+            rows.push(item("sketch:status".into(), status, "", false));
+            if loose > 0 {
+                rows.push(item("sketch:tie".into(), solidcraft_ui_text::format("ui.ipad_menu.tie_ends", &[("count", &loose.to_string())]), "", true));
+            }
+        }
+        rows.push(item("sketch:look_at".into(), app.tr("ui.look_at").to_string(), "lookat", true));
+        rows.push(FileRow::Separator);
+        for (kind, (label, on)) in crate::sketch_palette::menu_line_types(app).into_iter().enumerate() {
+            rows.push(option(format!("sketch:line:{kind}"), label, on));
+        }
+        rows.push(FileRow::Separator);
+        for (key, label, on) in crate::sketch_palette::menu_toggles(app) {
+            rows.push(option(format!("sketch:toggle:{key}"), label, on));
+        }
+        rows.push(FileRow::Separator);
+    }
+    for id in ["sketch.finish_auto_constrain", "sketch.cancel"] {
+        if let Some(command) = solidcraft_engine::find_command(id) {
+            let info = crate::render_workspace::interactive_command_info(app, command);
+            rows.push(item(format!("sketch:run:{id}"), app.tr_command(command.id, info.label).to_string(), &info.icon, can_start(app, command)));
+        }
+    }
+    vec![FileRow::Sub { label: app.tr("ui.sketch").to_string(), rows }, FileRow::Separator]
+}
+
+/// Run a row of the iPad menu's Sketch submenu (`choice` is its id after `sketch:`).
+fn run_ipad_sketch_row(app: &mut SolveApp, ctx: &egui::Context, choice: &str) {
+    if let Some(key) = choice.strip_prefix("toggle:") {
+        let Some(on) = crate::sketch_palette::menu_toggles(app).into_iter().find(|(k, ..)| *k == key).map(|(.., on)| on) else { return };
+        let mut params = serde_json::Map::new();
+        params.insert(key.to_string(), serde_json::Value::Bool(!on));
+        if let Err(error) = app.run("sketch.options", serde_json::Value::Object(params)) {
+            app.set_status(error, true);
+        }
+    } else if let Some(kind) = choice.strip_prefix("line:").and_then(|kind| kind.parse::<u8>().ok()) {
+        crate::sketch_palette::choose_line_type(app, ctx, kind);
+    } else if let Some(id) = choice.strip_prefix("run:") {
+        app.start(id);
+    } else if choice == "look_at" {
+        crate::dialogs::look_at_sketch_again(app);
+    } else if choice == "tie"
+        && let Err(error) = app.run("sketch.loose_ends.tie", json!({}))
+    {
+        app.set_status(error, true);
+    }
+}
+
+/// The iPad's document menu: what the desktop's File menu offers for the design shown, Import and
+/// Export each as a submenu of every format SolidCraft reads and writes, then Help and
+/// Preferences.
+fn ipad_document_rows(app: &SolveApp) -> Vec<app_bar::FileRow> {
+    use app_bar::{FileItem, FileRow};
+    let all = file_rows(app);
+    let id = |row: &FileRow| match row {
+        FileRow::Item(item) | FileRow::Button { item, .. } => Some(item.id.clone()),
+        _ => None,
+    };
+    let importing = |id: &str| id.starts_with("file.insert") || matches!(id, "pointcloud.insert" | "component.insert_design");
+    let exporting = |id: &str| {
+        id.starts_with("file.export") || id.starts_with("export_") || id.starts_with(PLUGIN_EXPORT) || matches!(id, "file.send_to_slicer" | "download" | "drawing.print")
+    };
+    let pick = |wanted: &dyn Fn(&str) -> bool| all.iter().filter(|row| id(row).is_some_and(|id| wanted(&id))).cloned().collect::<Vec<_>>();
+    let only = |wanted: &str| pick(&|id| id == wanted);
+    let item = |id: &str, label: &str, icon: &str| {
+        FileRow::Item(FileItem { id: id.to_string(), label: label.to_string(), key: String::new(), icon: icon.to_string(), enabled: true })
+    };
+    let mut rows = ipad_sketch_rows(app);
+    rows.extend([
+        FileRow::Sub { label: app.tr("ui.ipad_menu.import").to_string(), rows: pick(&importing) },
+        FileRow::Sub { label: app.tr("ui.ipad_menu.export").to_string(), rows: pick(&exporting) },
+    ]);
+    rows.extend(only("save_as"));
+    rows.extend(only("document.metadata"));
+    rows.push(FileRow::Separator);
+    rows.push(item("help", app.tr("ui.help"), "help"));
+    rows.extend(only("settings"));
+    rows
+}
+
+/// The iPad's document menu under the title card's … button, while it is open.
+fn ipad_document_menu(app: &mut SolveApp, ctx: &egui::Context, button: Rect) {
+    if !ipad_document_menu_open(ctx) {
+        return;
+    }
+    let rows = ipad_document_rows(app);
+    let just_opened = ctx.data(|d| d.get_temp::<u64>(egui::Id::unique("sc_ipad_document_menu_opened"))) == Some(ctx.cumulative_pass_nr());
+    let at = button.left_bottom() + vec2(0.0, Tokens::get().space_4);
+    let out = app_bar::file_menu(ctx, &rows, at, egui::Id::unique("sc_ipad_document_menu_area"), just_opened);
+    if let Some(chosen) = out.chosen {
+        if chosen == "help" {
+            app.help.menu = true;
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique("sc_help_opened"), true));
+        } else if let Some(choice) = chosen.strip_prefix("sketch:") {
+            run_ipad_sketch_row(app, ctx, choice);
+        } else {
+            run_file_row(app, &chosen);
+        }
+    }
+    if out.close {
+        ipad_toggle_document_menu(ctx, false);
+    }
+}
+
+/// A square icon button for the iPad cards.
+fn ipad_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> bool {
+    let t = Tokens::get();
+    let size = t.control_height + t.space_8;
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    ipad_icon_at(ui, rect, icon, label, enabled, false).clicked()
+}
+
+/// The side of an iPad tool button: the top cards' size, with the artwork filling more of it.
+fn ipad_tool_size() -> f32 {
+    let t = Tokens::get();
+    t.control_height + t.space_8
+}
+
+/// A tool button on the iPad's tool column or in a tool flyout; `selected` marks the group
+/// whose flyout is open.
+fn ipad_tool_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool, selected: bool) -> bool {
+    let size = ipad_tool_size();
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    ipad_icon_at_inset(ui, rect, icon, label, enabled, selected, Tokens::get().space_2).clicked()
+}
+
+/// An icon button in SolidCraft's full-colour command artwork (as the ribbon draws it), not the
+/// single-colour form icons. A `selected` button keeps the accent fill.
+fn ipad_icon_at(ui: &mut egui::Ui, rect: Rect, icon: &str, label: &str, enabled: bool, selected: bool) -> egui::Response {
+    ipad_icon_at_inset(ui, rect, icon, label, enabled, selected, (rect.width() / 8.0).max(Tokens::get().space_4))
+}
+
+/// [`ipad_icon_at`] with the artwork `inset` from the button's edge.
+fn ipad_icon_at_inset(ui: &mut egui::Ui, rect: Rect, icon: &str, label: &str, enabled: bool, selected: bool, inset: f32) -> egui::Response {
+    let t = Tokens::get();
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let response = ui.interact(rect, ui.make_persistent_id(("ipad_icon", icon, label)), sense);
+    if selected {
+        ui.painter().rect_filled(rect, t.control_radius, t.accent_soft);
+    } else if enabled && response.hovered() {
+        ui.painter().rect_filled(rect, t.control_radius, t.hover);
+    }
+    crate::ui_kit::icons::paint_icon(ui.painter(), rect.shrink(inset), icon, if enabled { 1.0 } else { 0.35 });
+    response.backing_on_hover_text(label)
+}
+
+/// The iPad editor: no bars along the edges, only small floating cards over the canvas.
+/// Top middle: Home, the design name, Save and Preferences. Top left: the tab (mode) picker and
+/// History. Right: the Browser and one button per panel of the current tab, each opening its
+/// commands in a labelled flyout. Bottom right: Undo and Redo. Commands come from the same
+/// registry lists as the ribbon, so every ribbon command stays reachable.
+pub(crate) fn ipad_tool_panel(app: &mut SolveApp, ui: &mut egui::Ui) {
+    let t = Tokens::get();
+    let ctx = ui.ctx().clone();
+    crate::workspace::sync_context(app);
+    ipad_finish_closing(&ctx, &mut app.ui.show_browser, "browser");
+    ipad_finish_closing(&ctx, &mut app.ui.show_timeline, "history");
+    let area = ui.available_rect_before_wrap().shrink(t.space_8);
+    ipad_fit_sides(app, &ctx, area);
+    let button = t.control_height + t.space_8;
+    let open = ipad_open(&ctx);
+    let mut next_open = open.clone();
+    let mut run: Option<&'static str> = None;
+    let mut flyout_rects: Vec<Rect> = Vec::new();
+
+    // Where the left cards start (past an open History card) and where the right ones end
+    // (before an open Browser card), both following a card while it slides.
+    let left_x = area.left() + ipad_side_offset(app, area.expand(t.space_8));
+    let last_browser = app.shell.ipad_sides[1];
+    let browser_left = last_browser.filter(|r| app.ui.show_browser && r.center().x > area.center().x).map(|r| r.left() - t.space_8);
+    let right = browser_left.map_or(area.right(), |x| x.min(area.right()));
+
+    // Top middle, under an open Browser or History card: Home, name, Save, Preferences.
+    // The name at its own width, up to a third of the screen (cut short with … beyond that).
+    // Double-tapping it renames the design (`document.rename`).
+    let rename_id = egui::Id::unique("sc_ipad_rename");
+    let mut renaming = ctx.data(|d| d.get_temp::<String>(rename_id));
+    let name = egui::RichText::new(crate::documents::tab_name(app, &app.session)).strong();
+    let name_width = egui::WidgetText::from(name.clone())
+        .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
+        .size()
+        .x
+        .ceil()
+        .max(if renaming.is_some() { 200.0 } else { 0.0 })
+        .min(area.width() / 3.0);
+    let mut menu_button: Option<Rect> = None;
+    let mut rename: Option<Option<String>> = None;
+    let top = ipad_card_below(ui, area, button * 3.0 + name_width + t.space_4 * 3.0, |ui| {
+        ui.horizontal(|ui| {
+            if ipad_button(ui, "home", app.tr("ui.home"), true) {
+                // The design shown stays at the top of Home's recent designs.
+                if let Some(path) = app.session.path.clone() {
+                    app.home.add_recent(&path);
+                }
+                app.home.show(app.session.revision);
+            }
+            if let Some(text) = renaming.as_mut() {
+                let edit = ui.add_sized(vec2(name_width, button), egui::TextEdit::singleline(text).font(egui::TextStyle::Body));
+                if !edit.has_focus() && !edit.lost_focus() {
+                    edit.request_focus();
+                }
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    rename = Some(None);
+                } else if edit.lost_focus() {
+                    rename = Some(Some(text.clone()));
+                }
+            } else {
+                let label = ui.add_sized(vec2(name_width, button), egui::Label::new(name).truncate().sense(Sense::click()));
+                if label.on_hover_text(app.tr("ui.ipad_menu.rename_tip")).double_clicked() {
+                    renaming = Some(crate::documents::tab_name(app, &app.session));
+                }
+            }
+            if ipad_button(ui, "save", app.tr("ui.save"), true) {
+                save(app);
+            }
+            let (rect, _) = ui.allocate_exact_size(vec2(button, button), Sense::hover());
+            let open = ipad_document_menu_open(&ctx);
+            if ipad_icon_at(ui, rect, "dots", app.tr("ui.ipad_menu.more"), true, open).clicked() {
+                ipad_toggle_document_menu(&ctx, !open);
+            }
+            menu_button = Some(rect);
+        });
+    });
+    match rename {
+        Some(Some(text)) => {
+            ctx.data_mut(|d| d.remove::<String>(rename_id));
+            if text.trim() != crate::documents::tab_name(app, &app.session)
+                && let Err(error) = app.run("document.rename", json!({ "name": text }))
+            {
+                app.set_status(error, true);
+            }
+        }
+        Some(None) => ctx.data_mut(|d| d.remove::<String>(rename_id)),
+        None => {
+            if let Some(text) = renaming {
+                ctx.data_mut(|d| d.insert_temp(rename_id, text));
+            }
+        }
+    }
+    crate::shell::register_panel(app, "ipad:document", Some(top));
+    if let Some(rect) = menu_button {
+        ipad_document_menu(app, &ctx, rect);
+        // The Help menu (from the document menu) and the windows it opens, such as About.
+        crate::help::show(app, &ctx, rect.left_bottom() + vec2(0.0, t.space_4));
+    }
+
+    // Top left: the workspace (its menu, as the ribbon's switcher opens it), the tab below it,
+    // and History.
+    let tab = app.ui.tab.clone();
+    let workspace_icon = if crate::render_workspace::active(app) {
+        "ws_render"
+    } else if crate::drawing_workspace::active(app) || crate::workspace::sheet_scope(app) {
+        "ws_drawing"
+    } else {
+        "ws_design"
+    };
+    let mut workspace_menu: Option<Rect> = None;
+    let column_width = ipad_left_column_width();
+    let left = ipad_card(&ctx, "ipad:mode", pos2(left_x, area.top()), Align2::LEFT_TOP, |ui| {
+        ui.vertical(|ui| {
+            // The workspace: its icon, opening the Workspace menu.
+            let (rect, _) = ui.allocate_exact_size(vec2(column_width, button), Sense::hover());
+            if ipad_icon_at(ui, rect, workspace_icon, app.tr("ui.change_workspace"), true, false).clicked() {
+                workspace_menu = Some(rect);
+                next_open = None;
+            }
+            ui.separator();
+            let (rect, _) = ui.allocate_exact_size(vec2(column_width, button), Sense::hover());
+            if ipad_icon_at(ui, rect, "panel_history", app.tr("ui.history_title"), true, app.ui.show_timeline).clicked() {
+                ipad_toggle_side(&ctx, &mut app.ui.show_timeline, "history");
+            }
+        });
+    });
+    if let Some(rect) = workspace_menu {
+        crate::context_menu::toggle_for(app, rect, rect.right_top() + vec2(t.space_8, 0.0), crate::context_menu::Target::Workspace);
+    }
+    crate::shell::register_panel(app, "ipad:mode", Some(left));
+    // Right: the Browser button at the top, and the tool column centred on the side: the tab's
+    // chip, then one button per panel of the current tab.
+    let browser_card = ipad_card(&ctx, "ipad:browser", pos2(right, area.top()), Align2::RIGHT_TOP, |ui| {
+        let size = t.control_height + t.space_8;
+        let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+        if ipad_icon_at(ui, rect, "panel_layers", app.tr("ui.browser_title"), true, app.ui.show_browser).clicked() {
+            ipad_toggle_side(&ctx, &mut app.ui.show_browser, "browser");
+        }
+    });
+    crate::shell::register_panel(app, "ipad:browser", Some(browser_card));
+    let sketching = app.session.active_sketch.is_some() || app.session.active_sheet_sketch.is_some();
+    let editing_in_place = app.edit_in_place.active.is_some();
+    let groups: Vec<_> = crate::toolbar_custom::panel_lists(&tab)
+        .into_iter()
+        .filter(|(panel, cmds, _)| !cmds.is_empty() && (editing_in_place || !(tab == "MODEL" && *panel == "FINISH EDITING")))
+        // Finish Sketch is the column's own first button while sketching; its panel would add
+        // the same button again at the foot.
+        .filter(|(panel, _, _)| !(sketching && tab == "SKETCH" && *panel == "FINISH SKETCH"))
+        .collect();
+    let mut group_rows: Vec<(&'static str, f32)> = Vec::new();
+    let mut chip_top = area.center().y;
+    let column = ipad_card(&ctx, "ipad:tools", pos2(right, area.center().y), Align2::RIGHT_CENTER, |ui| {
+        ui.vertical_centered(|ui| {
+            // The tab: a chip of its own, opening the tab list.
+            let caption = ribbon_label(app, &tab);
+            let font = egui::FontId::proportional(t.font_small);
+            let text_width = ui.painter().layout_no_wrap(caption.clone(), font.clone(), t.text).size().x;
+            let chip_width = (text_width + t.space_8 * 2.0).max(ipad_tool_size());
+            let (rect, _) = ui.allocate_exact_size(vec2(chip_width, t.control_height), Sense::hover());
+            chip_top = rect.top();
+            let hit = ui.interact(rect, ui.make_persistent_id("ipad_tab_chip"), Sense::click());
+            let fill = if open.as_deref() == Some("mode") || hit.hovered() { t.accent_soft } else { t.hover };
+            ui.painter().rect_filled(rect, t.control_radius, fill);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, &caption, font, t.text);
+            if hit.backing_on_hover_text(&caption).clicked() {
+                next_open = if open.as_deref() == Some("mode") { None } else { Some("mode".into()) };
+            }
+            ui.separator();
+            if sketching {
+                if let Some(command) = solidcraft_engine::find_command("sketch.finish") {
+                    let info = crate::render_workspace::interactive_command_info(app, command);
+                    let label = app.tr_command(command.id, info.label).to_string();
+                    if ipad_tool_button(ui, &info.icon, &label, can_start(app, command), false) {
+                        run = Some(command.id);
+                    }
+                }
+            }
+            for (panel, cmds, _) in &groups {
+                let Some(first) = cmds.first() else { continue };
+                let info = crate::render_workspace::interactive_command_info(app, first);
+                let label = ribbon_label(app, panel);
+                let y = ui.cursor().top();
+                if ipad_tool_button(ui, &info.icon, &label, true, open.as_deref() == Some(*panel)) {
+                    next_open = if open.as_deref() == Some(*panel) { None } else { Some(panel.to_string()) };
+                }
+                group_rows.push((*panel, y));
+            }
+        });
+    });
+    crate::shell::register_panel(app, "ipad:tools", Some(column));
+
+    // Bottom right: Undo and Redo, above History when it runs along the bottom.
+    let bottom = app.shell.history.filter(|r| app.ui.show_timeline && r.top() > area.center().y).map_or(area.bottom(), |r| r.top() - t.space_8);
+    let undo = ipad_card(&ctx, "ipad:undo", pos2(right, bottom), Align2::RIGHT_BOTTOM, |ui| {
+        ui.horizontal(|ui| {
+            if ipad_button(ui, "undo", app.tr("ui.undo"), true) {
+                FileAction::Undo.run(app);
+            }
+            if ipad_button(ui, "redo", app.tr("ui.redo"), true) {
+                FileAction::Redo.run(app);
+            }
+        });
+    });
+    crate::shell::register_panel(app, "ipad:undo", Some(undo));
+
+    // The tab list, to the left of the tab's chip.
+    if open.as_deref() == Some("mode") {
+        let tabs = crate::workspace::visible_tabs(app);
+        let r = ipad_card(&ctx, "ipad:mode_list", pos2(column.left() - t.space_8, chip_top - t.space_4), Align2::RIGHT_TOP, |ui| {
+            ui.vertical(|ui| {
+                for id in &tabs {
+                    let label = ribbon_label(app, id);
+                    let text = egui::RichText::new(label).size(t.font_panel.max(16.0));
+                    if ui.add_sized(vec2(160.0, button), egui::Button::selectable(app.ui.tab == *id, text)).clicked() {
+                        app.ui.tab = id.to_string();
+                        next_open = None;
+                    }
+                }
+            });
+        });
+        flyout_rects.push(r);
+    }
+
+
+    // The open panel's commands as a column of icons to the left of its button; a command's
+    // name shows when the pointer rests on it. A long panel wraps into more columns.
+    if let Some((panel, y)) = group_rows.iter().find(|(panel, _)| open.as_deref() == Some(*panel)) {
+        if let Some((_, cmds, _)) = groups.iter().find(|(p, _, _)| p == panel) {
+            // It stays between the Browser button and Undo and Redo, never over them.
+            let (lowest, highest) = (browser_card.bottom() + t.space_8, undo.top() - t.space_8);
+            let row = ipad_tool_size() + t.space_4;
+            let per_column = (((highest - lowest - t.space_4 * 2.0) / row).floor() as usize).max(1);
+            let rows = cmds.len().min(per_column);
+            let height = rows as f32 * row + t.space_4 * 2.0;
+            let top = (*y - t.space_4).min(highest - height).max(lowest);
+            let r = ipad_card(&ctx, "ipad:flyout", pos2(column.left() - t.space_8, top), Align2::RIGHT_TOP, |ui| {
+                ui.horizontal_top(|ui| {
+                    for chunk in cmds.chunks(per_column) {
+                        ui.vertical(|ui| {
+                            for command in chunk {
+                                let info = crate::render_workspace::interactive_command_info(app, command);
+                                let label = app.tr_command(command.id, info.label).to_string();
+                                if ipad_tool_button(ui, &info.icon, &label, can_start(app, command), false) {
+                                    run = Some(command.id);
+                                }
+                            }
+                        });
+                    }
+                });
+            });
+            flyout_rects.push(r);
+        }
+    }
+
+
+    // Browser and History run the full height of their side; the cards step aside instead.
+    app.shell.cards.clear();
+
+    // A tap anywhere else closes the open flyout.
+    let pressed_at = ctx.input(|i| if i.pointer.any_pressed() { i.pointer.interact_pos() } else { None });
+    if let Some(at) = pressed_at {
+        if !flyout_rects.iter().chain([&left, &column]).any(|r| r.contains(at)) {
+            next_open = None;
+        }
+    }
+    if let Some(id) = run {
+        next_open = None;
+        app.start(id);
+    }
+    if next_open != open {
+        ipad_set_open(&ctx, next_open);
+        ctx.request_repaint();
+    }
+}
+
 pub fn app_bar(app: &mut SolveApp, ui: &mut egui::Ui) {
     let preview_layout = crate::app_bar_custom::preview(app, ui.ctx());
     let customizing = app.toolbar_custom.app_bar_customizing;

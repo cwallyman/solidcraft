@@ -878,9 +878,11 @@ fn handle_input(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::
     }
 
     // Pencil mode assigns finger gestures to navigation even when the separate preference is off.
+    // On iPad it also takes a finger's presses from the view (`pencil::filter`), so fingers navigate
+    // while a tool or a command is open too; not while the Pencil presses, when a touch is a palm.
+    let fingers_only_navigate = cfg!(target_os = "ios") && app.preferences.pencil_mode && !ui.input(|i| i.pointer.primary_down());
     let touch_enabled = (app.preferences.touchscreen_navigation || app.preferences.pencil_mode)
-        && app.tool.is_none()
-        && app.dialog.is_none()
+        && (fingers_only_navigate || app.tool.is_none() && app.dialog.is_none())
         && app.viewport.context_menu.is_none();
     let had_touch = app.viewport.touch.owned;
     let touch = app.viewport.touch.frame(ui, resp.rect, &[axes, readout.unwrap_or(Rect::NOTHING)], inside, touch_enabled, caps.orbit);

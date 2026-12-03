@@ -999,6 +999,14 @@ pub fn is_drawing_tool(id: &str) -> bool {
     matches!(mode(id), Some(Mode::Points(_) | Mode::Construction))
 }
 
+/// How many points an extra sketch tool takes (0: until finished), if it places points.
+pub(crate) fn takes_points(id: &str) -> Option<usize> {
+    match mode(id) {
+        Some(Mode::Points(n)) => Some(n),
+        _ => None,
+    }
+}
+
 /// A tool for one of the extra sketch commands.
 pub fn tool_for(id: &str) -> Option<Tool> {
     mode(id)?;
@@ -1576,11 +1584,14 @@ pub(crate) fn place_point(app: &mut SolveApp, tool: &mut Tool, p: (Vec2, Option<
         app.set_status(hint(tool.cmd).unwrap_or_default(), true);
         return;
     }
+    let mark = crate::sketch_drawn::mark(app, tool);
+    let at = p.clone();
     tool.pts.push(p);
     if n > 0 && tool.pts.len() >= n {
         if run_points(app, tool) {
             tool.pts.clear();
             crate::sketch_dims::reset(tool);
+            crate::sketch_drawn::placed(app, mark, &at, 0);
         } else {
             tool.pts.pop();
         }

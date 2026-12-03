@@ -253,6 +253,81 @@ pub fn editing(app: &SolveApp) -> bool {
         && app.session.active_sketch.and_then(|s| crate::open_meshing::session_world(&app.session).sketch(s).map(|_| ())).is_some()
 }
 
+/// Does the panel hold the open sketch's options? On iPad they are in the document menu
+/// (`toolbar::ipad_document_rows`), and the panel holds only the Canvas and Decal tools' mode.
+fn panel_editing(app: &SolveApp) -> bool {
+    !(cfg!(target_os = "ios") && !app.embedded) && editing(app)
+}
+
+/// Is the panel shown: a sketch's options, or the Canvas or Decal tool's mode?
+pub(crate) fn panel_available(app: &SolveApp) -> bool {
+    panel_editing(app) || image_tool(app)
+}
+
+/// The open sketch's display options, for a menu: key, label and whether each is on.
+pub(crate) fn menu_toggles(app: &SolveApp) -> Vec<(&'static str, String, bool)> {
+    let st = crate::open_meshing::session_world(&app.session);
+    let Some(view) = app.session.active_sketch.and_then(|s| st.sketch(s)).map(|ss| &ss.sketch.view) else { return Vec::new() };
+    TOGGLES
+        .into_iter()
+        .map(|(key, label)| {
+            let on = match key {
+                "grid" => !view.hide_grid,
+                "snap" => !view.no_snap,
+                "slice" => view.slice,
+                "show_profile" => !view.hide_profile,
+                "show_points" => !view.hide_points,
+                "show_dimensions" => !view.hide_dimensions,
+                "show_constraints" => !view.hide_constraints,
+                "show_projected" => !view.hide_projected,
+                "show_construction" => !view.hide_construction,
+                "sketch_3d" => view.three_d,
+                _ => false,
+            };
+            let label = if label.starts_with("ui.") { solidcraft_ui_text::tr(label) } else { app.tr_label(label) };
+            (key, label.to_string(), on)
+        })
+        .collect()
+}
+
+/// The open sketch's constraint status in words, and how many loose ends Tie would join.
+pub(crate) fn menu_status(app: &SolveApp) -> Option<(String, usize)> {
+    let st = crate::open_meshing::session_world(&app.session);
+    let ss = st.sketch(app.session.active_sketch?)?;
+    Some((constraint_status(ss.report.shown_dof(), ss.report.shown_ok(), has_geometry(&ss.sketch)), ss.ends.untied.len()))
+}
+
+/// The line type a running construction line tool uses of its own, with no curves selected.
+fn own_line_type(app: &SolveApp) -> Option<u8> {
+    let t = app.tool.as_ref().filter(|t| !t.classic && selected_curves(app).is_empty())?;
+    let mode = solidcraft_engine::cmd::construction_line_mode(t.cmd)?;
+    crate::sketch_construction::takes_length(mode).then(|| crate::sketch_construction::shown_line_type(t))
+}
+
+/// The line types, for a menu: the name and whether the selection (or what is drawn next) has it.
+pub(crate) fn menu_line_types(app: &SolveApp) -> Vec<(String, bool)> {
+    let on = match own_line_type(app) {
+        Some(kind) => std::array::from_fn(|i| i == usize::from(kind)),
+        None if selected_curves(app).is_empty() => std::array::from_fn(|i| i == usize::from(mode(app))),
+        None => selected_linetypes(app),
+    };
+    LINE_TYPES.into_iter().zip(on).map(|((_, _, name), on)| (app.tr_label(name).to_string(), on)).collect()
+}
+
+/// A line type chosen in a menu: for the running construction line tool, the selected curves, or
+/// what is drawn next, as the palette's icons do.
+pub(crate) fn choose_line_type(app: &mut SolveApp, ctx: &egui::Context, kind: u8) {
+    if own_line_type(app).is_some() {
+        if let Some(t) = app.tool.as_mut() {
+            crate::sketch_construction::choose_line_type(ctx, t, kind);
+        }
+    } else if selected_curves(app).is_empty() {
+        set_mode(app, kind);
+    } else {
+        set_linetype(app, kind);
+    }
+}
+
 /// Is the Canvas or Decal tool running? The palette then shows the tool's frame mode (#18405),
 /// with no sketch open as well: there it holds that mode alone.
 pub fn image_tool(app: &SolveApp) -> bool {
@@ -352,7 +427,7 @@ fn constraint_status(remaining: usize, solved: bool, geometry: bool) -> String {
 /// The active sketch supplies presentation while the host retains placement.
 pub(crate) fn shared_presentation(app: &SolveApp) -> Option<crate::panel_runtime::PanelPresentation> {
     let _language = solidcraft_ui_text::scope(&app.preferences.language);
-    if !editing(app) {
+    if !panel_editing(app) {
         return image_tool_presentation(app);
     }
     let active = app.session.active_sketch?;
@@ -373,7 +448,7 @@ pub(crate) fn shared_presentation(app: &SolveApp) -> Option<crate::panel_runtime
 pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let _language = solidcraft_ui_text::scope(&app.preferences.language);
-    if !editing(app) {
+    if !panel_editing(app) {
         if image_tool(app) {
             image_tool_body(app, ui);
         }

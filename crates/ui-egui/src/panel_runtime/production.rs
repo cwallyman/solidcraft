@@ -169,7 +169,7 @@ impl Product {
             Self::History => !render && !crate::drawing_workspace::active(app) && !app.preferences.history_in_browser,
             Self::Assistant => crate::agent_chat::shown(app) && !app.preferences.agent_chat_popped,
             Self::RenderBrowser | Self::RenderLibrary | Self::RenderInspector | Self::RenderShots => render && !crate::render_ui::focused(app),
-            Self::SketchOptions => !render && (crate::sketch_palette::editing(app) || crate::sketch_palette::image_tool(app)),
+            Self::SketchOptions => !render && crate::sketch_palette::panel_available(app),
             Self::Bom => crate::bom_panel::available(app),
             Self::DrawingSheets => {
                 crate::drawing_workspace::active(app)
@@ -181,7 +181,11 @@ impl Product {
     }
     fn default_zone(self, placement: &crate::prefs::Prefs) -> Zone {
         match self {
+            // The iPad shows History as a card at the left, under the mode card.
+            Self::History if cfg!(target_os = "ios") => Zone::Left,
             Self::History if !placement.timeline_left => Zone::Bottom,
+            // The iPad layout keeps the Browser at the right, beside its button.
+            Self::Browser if cfg!(target_os = "ios") => Zone::Right,
             Self::Assistant if placement.agent_chat_side == "right" => Zone::Right,
             Self::RenderBrowser | Self::RenderLibrary if placement.render_browser_side == "right" => Zone::Right,
             Self::RenderShots => Zone::Bottom,
@@ -679,6 +683,12 @@ pub(crate) fn apply_placement_command(app: &mut crate::SolveApp, command: &str, 
     }
 }
 
+/// Set the width of the iPad's Browser (`browser`) or History (`history`) column.
+pub(crate) fn ipad_fit_width(app: &mut crate::SolveApp, instance: &str, width: f32) -> PanelResult<()> {
+    let product = if instance == "history" { Product::History } else { Product::Browser };
+    place_compatibly(app, &[(product, None)], false, Some(width), None)
+}
+
 pub(crate) fn place_assistant(app: &mut crate::SolveApp, zone: Option<Zone>, width: Option<f32>, collapsed: Option<bool>) -> PanelResult<()> {
     super::app::ensure_production(app)?;
     sync_production_visibility(app)?;
@@ -1049,7 +1059,14 @@ fn registry() -> PanelResult<PanelRegistry> {
                 _ => Zone::Left,
             },
             min_size: Size {
-                width: if history { crate::ui_kit::history_width(false) } else { 240.0 },
+                // On iPad the Browser may be as narrow as its text.
+                width: if history {
+                    crate::ui_kit::history_width(false)
+                } else if cfg!(target_os = "ios") && product == Product::Browser {
+                    crate::ui_kit::history_width(true)
+                } else {
+                    240.0
+                },
                 height: match product {
                     Product::RenderLibrary => 180.0,
                     Product::Bom => 200.0,
@@ -1070,7 +1087,12 @@ fn registry() -> PanelResult<PanelRegistry> {
                 closable: !sketch,
                 ..Default::default()
             },
-            side_height_policy: if assistant { SideHeightPolicy::Fill } else { SideHeightPolicy::Content },
+            // On iPad the Browser and History are full-height cards along their side.
+            side_height_policy: if assistant || (cfg!(target_os = "ios") && (history || product == Product::Browser)) {
+                SideHeightPolicy::Fill
+            } else {
+                SideHeightPolicy::Content
+            },
             fixed_bottom_height: (history || shots).then_some(bottom_height),
             header_actions: product.header_actions(),
             text_heavy: assistant || bom || sketch,

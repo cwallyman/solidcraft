@@ -326,6 +326,7 @@ mod sketch_construction;
 mod sketch_cursor_readout;
 pub mod sketch_dims;
 mod sketch_dims_pad;
+mod sketch_drawn;
 pub(crate) mod sketch_display;
 #[cfg(test)]
 mod sketch_display_ui_tests;
@@ -510,7 +511,8 @@ impl Default for UiState {
             show_browser: true,
             show_timeline: true,
             show_grid: true,
-            show_navigation_bar: true,
+            // The iPad layout has no navigation bar: fingers move the view.
+            show_navigation_bar: !cfg!(target_os = "ios"),
             perspective: false,
             auto_ortho_faces: false,
             view_angles_lock_yaw: false,
@@ -1532,7 +1534,7 @@ impl SolveApp {
             self.ui.show_grid = g;
         }
         if let Some(visible) = flag("navigation_bar") {
-            self.ui.show_navigation_bar = visible;
+            self.ui.show_navigation_bar = visible && !cfg!(target_os = "ios");
         }
         if let Some(visible) = flag("tool_cursor") {
             self.ui.tool_cursor = visible;
@@ -4579,7 +4581,10 @@ impl SolveApp {
                 data.remove::<bool>(egui::Id::unique("sc_appbar_overflow_open"));
             });
         } else if !self.embedded && !self.embed_editor {
-            toolbar::app_bar(self, ui);
+            // The iPad editor draws its document controls as a floating card (`ipad_tool_panel`).
+            if !cfg!(target_os = "ios") {
+                toolbar::app_bar(self, ui);
+            }
         }
         app_bar_custom::shield(self, ui.ctx());
         if self.toolbar_custom.app_bar_customizing {

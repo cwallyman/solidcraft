@@ -938,7 +938,9 @@ fn card_chrome(app: &mut SolveApp, ui: &mut egui::Ui, id: u64, cell: Rect, heade
 /// The focused view has no frame and no header: it is the ground the others lie on. Its name sits
 /// in a pill with the accent in the band above its frame, clear of the ribbon and the panels.
 pub(crate) fn single_sketch_chrome(app: &mut SolveApp, ui: &egui::Ui) {
-    if app.viewport.card
+    // The iPad's single view has no frame or title: its canvas runs edge to edge.
+    if (cfg!(target_os = "ios") && !app.embedded)
+        || app.viewport.card
         || (crate::sketch_view::active_sketch(app).is_none() && crate::sketch_view::active_sheet_sketch(app).is_none())
         || app.docs.views.is_tiled()
     {
