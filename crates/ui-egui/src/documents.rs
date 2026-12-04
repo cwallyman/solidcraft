@@ -2334,9 +2334,8 @@ pub fn save_for_leaving(app: &mut SolveApp) {
     if app.preferences.sign_saved_designs || app.file_picker_busy() || app.file_load.busy() || app.applying.is_some() {
         return;
     }
-    let editing = app.dialog.is_some()
-        || crate::browser::needs_capture(app, crate::browser::SAVE)
-        || crate::edit_in_place::refreshing_assembly(app).is_some();
+    let editing =
+        app.dialog.is_some() || crate::browser::needs_capture(app, crate::browser::SAVE) || crate::edit_in_place::refreshing_assembly(app).is_some();
     if !editing {
         crate::print_face_ui::sync(&mut app.session, &app.preferences);
         save_to_own_file(&mut app.session);

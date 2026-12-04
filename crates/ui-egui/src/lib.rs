@@ -326,12 +326,12 @@ mod sketch_construction;
 mod sketch_cursor_readout;
 pub mod sketch_dims;
 mod sketch_dims_pad;
-mod sketch_drawn;
 pub(crate) mod sketch_display;
 #[cfg(test)]
 mod sketch_display_ui_tests;
 #[cfg(test)]
 mod sketch_drag_ui_tests;
+mod sketch_drawn;
 #[cfg(test)]
 mod sketch_edit_tests;
 mod sketch_families;
@@ -403,6 +403,7 @@ pub mod usage_stats;
 mod value_step;
 pub(crate) mod view_angles;
 pub use solidcraft_ui_kit::view_compass;
+pub use solidcraft_ui_kit::view_cube;
 mod view_confirm;
 pub mod view_gizmo;
 mod view_memory;

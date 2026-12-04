@@ -1289,9 +1289,7 @@ const DRAW_DRAG_MIN: f32 = 24.0;
 /// Where the pointer is, or where it was let go in this frame. On iPad a Pencil's lift takes the
 /// pointer away in the same frame as its release, so a drag's end is read from the release.
 fn drag_pos(ui: &egui::Ui) -> Option<Pos2> {
-    ui.input(|i| {
-        i.pointer.latest_pos().or_else(|| if cfg!(target_os = "ios") { i.pointer.interact_pos() } else { None })
-    })
+    ui.input(|i| i.pointer.latest_pos().or_else(|| if cfg!(target_os = "ios") { i.pointer.interact_pos() } else { None }))
 }
 
 /// Whether a press, a drag and the release place the running tool's first two points. Two-point
@@ -5605,10 +5603,8 @@ pub(crate) fn axis_view_size(style: crate::prefs::NavigatorStyle) -> f32 {
 }
 // Keep command panels anchored independently of the navigator's display size.
 pub const AXIS_VIEW_CLEARANCE: f32 = 168.0;
-/// The iPad's smaller view cube, at the top left beside the mode card.
-const IPAD_AXIS_VIEW_SIZE: f32 = 88.0;
-/// The compass drawn to fit [`IPAD_AXIS_VIEW_SIZE`].
-const IPAD_COMPASS_SCALE: f32 = 0.7;
+/// The iPad's view cube, at the top left beside the mode card.
+const IPAD_AXIS_VIEW_SIZE: f32 = crate::view_cube::SIZE;
 
 /// Axis length as a multiple of the origin plane size (solid part 1, dashed beyond).
 pub(crate) const AXIS_LEN: f64 = 1.8;
@@ -10659,6 +10655,10 @@ fn signed_axis_view(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect) {
     }
     crate::scenario::publish_rect("axis_view:outer", axis_rect(app, rect));
     let orbiting = axis_view_orbit(app, ui, rect);
+    if cfg!(target_os = "ios") {
+        ipad_view_cube(app, ui, rect, orbiting);
+        return;
+    }
     let compass = crate::view_compass::Compass {
         clip: rect,
         centre: axis_center(app, rect),
@@ -10667,7 +10667,7 @@ fn signed_axis_view(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect) {
         orbiting,
         snap_hint: !app.preferences.free_orbit,
         home_label: solidcraft_ui_text::tr_label("Home view").to_owned(),
-        scale: if cfg!(target_os = "ios") { IPAD_COMPASS_SCALE } else { 1.0 },
+        scale: 1.0,
     };
     // The compass returns a tip or Home; its drag came from `axis_view_orbit` above.
     match crate::view_compass::show(ui, &compass) {
@@ -10682,6 +10682,48 @@ fn signed_axis_view(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect) {
             app.animate_turn(to);
         }
         Some(crate::view_compass::ViewAction::Home) => app.animate_view("home"),
+        None => {}
+    }
+}
+
+/// The iPad's navigator: a cube whose named sides turn the view to them.
+fn ipad_view_cube(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect, orbiting: bool) {
+    let (right, up, back) = app.cam.basis();
+    let axes =
+        crate::view_compass::ViewAxes { right: app.cam.to_frame(right).into(), up: app.cam.to_frame(up).into(), back: app.cam.to_frame(back).into() };
+    // A lift takes the pointer away in the same frame as its click, so the click reads where it was.
+    let pointer = ui
+        .input(|i| if i.pointer.primary_clicked() { i.pointer.interact_pos() } else { i.pointer.hover_pos() })
+        .filter(|p| ui.is_enabled() && ui.rect_contains_pointer(rect) && !crate::shell::covered(app, *p));
+    let name = |view: &'static str| {
+        let key = match view {
+            "front" => "ui.ipad_cube.front",
+            "back" => "ui.ipad_cube.back",
+            "left" => "ui.ipad_cube.left",
+            "right" => "ui.ipad_cube.right",
+            "top" => "ui.ipad_cube.top",
+            _ => "ui.ipad_cube.bottom",
+        };
+        solidcraft_ui_text::tr(key).to_owned()
+    };
+    let cube = crate::view_cube::Cube {
+        clip: rect,
+        rect: axis_rect(app, rect),
+        axes,
+        pointer,
+        orbiting,
+        name: &name,
+        home_label: solidcraft_ui_text::tr_label("Home view"),
+    };
+    match crate::view_cube::show(ui, &cube) {
+        Some(crate::view_cube::CubeAction::View(view)) => {
+            if let Some(view) = solidcraft_viewport::StandardView::parse(view) {
+                let mut to = app.cam;
+                to.set_view(view);
+                app.animate_turn(to);
+            }
+        }
+        Some(crate::view_cube::CubeAction::Home) => app.animate_view("home"),
         None => {}
     }
 }

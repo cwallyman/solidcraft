@@ -460,8 +460,12 @@ mod tests;
 /// Selectable list item retaining checked state and full text as an accessible label.
 /// Tokens: control_height and scope selection/control/font tokens.
 pub fn list_picker(ui: &mut Ui, key: &str, text: &str, selected: bool) -> egui::Response {
-    let response =
-        ui.add_sized(egui::vec2(super::metrics::dimension(ui.available_width()), super::row_height()), egui::Button::selectable(selected, text));
+    list_picker_tall(ui, key, text, selected, super::row_height())
+}
+
+/// [`list_picker`] with rows of the given height, for touch lists whose rows match their buttons.
+pub fn list_picker_tall(ui: &mut Ui, key: &str, text: &str, selected: bool, height: f32) -> egui::Response {
+    let response = ui.add_sized(egui::vec2(super::metrics::dimension(ui.available_width()), height), egui::Button::selectable(selected, text));
     solidcraft_ui_registry::publish_target(&format!("dialog:list:{key}"), response.rect);
     response
 }

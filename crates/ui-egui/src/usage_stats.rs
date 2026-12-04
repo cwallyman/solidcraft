@@ -676,8 +676,7 @@ pub fn notice_toast(app: &mut SolveApp, ui: &egui::Ui, free: egui::Rect) -> Opti
 /// (in Preferences, by policy or by the environment). Closed with ×, it is back at the next start.
 pub fn notice_pending(app: &SolveApp) -> bool {
     // The iPad editor keeps the canvas clear; without OK nothing is counted or sent there.
-    !cfg!(target_os = "ios")
-        && app.usage.hosted && off(app).is_none() && !app.usage.store.notice_ok && !app.usage.notice_hidden
+    !cfg!(target_os = "ios") && app.usage.hosted && off(app).is_none() && !app.usage.store.notice_ok && !app.usage.notice_hidden
 }
 
 #[cfg(test)]

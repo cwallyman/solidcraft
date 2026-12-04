@@ -879,13 +879,20 @@ fn handle_input(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect, resp: &egui::
 
     // Pencil mode assigns finger gestures to navigation even when the separate preference is off.
     // On iPad it also takes a finger's presses from the view (`pencil::filter`), so fingers navigate
-    // while a tool or a command is open too; not while the Pencil presses, when a touch is a palm.
-    let fingers_only_navigate = cfg!(target_os = "ios") && app.preferences.pencil_mode && !ui.input(|i| i.pointer.primary_down());
+    // while a tool or a command is open too. While the Pencil presses, one touch is a palm: only two
+    // or more pan and zoom.
+    let fingers_only_navigate = cfg!(target_os = "ios") && app.preferences.pencil_mode;
+    if fingers_only_navigate && ui.input(|i| i.pointer.primary_down()) {
+        app.viewport.touch.several_only = true;
+    }
+    // Where a finger lands decides for itself: the pointer is the Pencil's, which may be over a
+    // size box or away from the screen.
+    let touch_inside = inside || fingers_only_navigate && ui.is_enabled();
     let touch_enabled = (app.preferences.touchscreen_navigation || app.preferences.pencil_mode)
         && (fingers_only_navigate || app.tool.is_none() && app.dialog.is_none())
         && app.viewport.context_menu.is_none();
     let had_touch = app.viewport.touch.owned;
-    let touch = app.viewport.touch.frame(ui, resp.rect, &[axes, readout.unwrap_or(Rect::NOTHING)], inside, touch_enabled, caps.orbit);
+    let touch = app.viewport.touch.frame(ui, resp.rect, &[axes, readout.unwrap_or(Rect::NOTHING)], touch_inside, touch_enabled, caps.orbit);
 
     // ---- navigation ----
     let trackpad_pan = app.preferences.trackpad_pans();
@@ -1842,6 +1849,8 @@ pub(crate) struct TouchNavigation {
     origin: Option<Pos2>,
     mode: Option<NavMode>,
     multiple: bool,
+    /// The Pencil pressed during this gesture: a single touch is a palm, and does nothing.
+    several_only: bool,
 }
 
 #[derive(Default)]
@@ -1952,6 +1961,10 @@ impl TouchNavigation {
                 self.owned = false;
             }
             if !self.owned {
+                return TouchMotion::default();
+            }
+            if self.several_only && !self.multiple && self.contacts.len() < 2 {
+                self.mode = None;
                 return TouchMotion::default();
             }
             let current_points: Vec<_> = self.contacts.iter().map(|(_, _, point)| screen_point(*point)).collect();

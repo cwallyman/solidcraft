@@ -265,7 +265,8 @@ fn ipad_card_below(ui: &mut egui::Ui, area: Rect, width: f32, add: impl FnOnce(&
     // The frame's inner margin and stroke on each side.
     let outer = width + (t.space_4 + 1.0) * 2.0;
     let band = Rect::from_min_size(pos2(area.center().x - outer / 2.0, area.top()), vec2(outer, area.height()));
-    let mut child = ui.new_child(egui::UiBuilder::new().id_salt("ipad_document_card").max_rect(band).layout(egui::Layout::top_down(egui::Align::Min)));
+    let mut child =
+        ui.new_child(egui::UiBuilder::new().id_salt("ipad_document_card").max_rect(band).layout(egui::Layout::top_down(egui::Align::Min)));
     child.spacing_mut().item_spacing = vec2(t.space_4, t.space_4);
     frame.show(&mut child, add).response.rect
 }
@@ -285,9 +286,7 @@ fn ipad_left_column_width() -> f32 {
 
 /// How far the iPad's left cards start from the view's left edge: past an open History card.
 pub(crate) fn ipad_side_offset(app: &SolveApp, view: Rect) -> f32 {
-    app.shell.ipad_sides[0]
-        .filter(|r| app.ui.show_timeline && r.center().x < view.center().x)
-        .map_or(0.0, |r| (r.right() - view.left()).max(0.0))
+    app.shell.ipad_sides[0].filter(|r| app.ui.show_timeline && r.center().x < view.center().x).map_or(0.0, |r| (r.right() - view.left()).max(0.0))
 }
 
 /// The Browser or History button on iPad: an open card slides out before it closes; a closed
@@ -405,7 +404,7 @@ fn ipad_sketch_rows(app: &SolveApp) -> Vec<app_bar::FileRow> {
     for id in ["sketch.finish_auto_constrain", "sketch.cancel"] {
         if let Some(command) = solidcraft_engine::find_command(id) {
             let info = crate::render_workspace::interactive_command_info(app, command);
-            rows.push(item(format!("sketch:run:{id}"), app.tr_command(command.id, info.label).to_string(), &info.icon, can_start(app, command)));
+            rows.push(item(format!("sketch:run:{id}"), app.tr_command(command.id, info.label).to_string(), info.icon, can_start(app, command)));
         }
     }
     vec![FileRow::Sub { label: app.tr("ui.sketch").to_string(), rows }, FileRow::Separator]
@@ -445,7 +444,10 @@ fn ipad_document_rows(app: &SolveApp) -> Vec<app_bar::FileRow> {
     };
     let importing = |id: &str| id.starts_with("file.insert") || matches!(id, "pointcloud.insert" | "component.insert_design");
     let exporting = |id: &str| {
-        id.starts_with("file.export") || id.starts_with("export_") || id.starts_with(PLUGIN_EXPORT) || matches!(id, "file.send_to_slicer" | "download" | "drawing.print")
+        id.starts_with("file.export")
+            || id.starts_with("export_")
+            || id.starts_with(PLUGIN_EXPORT)
+            || matches!(id, "file.send_to_slicer" | "download" | "drawing.print")
     };
     let pick = |wanted: &dyn Fn(&str) -> bool| all.iter().filter(|row| id(row).is_some_and(|id| wanted(&id))).cloned().collect::<Vec<_>>();
     let only = |wanted: &str| pick(&|id| id == wanted);
@@ -582,7 +584,7 @@ pub(crate) fn ipad_tool_panel(app: &mut SolveApp, ui: &mut egui::Ui) {
                 app.home.show(app.session.revision);
             }
             if let Some(text) = renaming.as_mut() {
-                let edit = ui.add_sized(vec2(name_width, button), egui::TextEdit::singleline(text).font(egui::TextStyle::Body));
+                let edit = ui.allocate_ui(vec2(name_width, button), |ui| ui_kit::text_field_reserving(ui, text, "", 0.0).1).inner;
                 if !edit.has_focus() && !edit.lost_focus() {
                     edit.request_focus();
                 }
@@ -700,13 +702,11 @@ pub(crate) fn ipad_tool_panel(app: &mut SolveApp, ui: &mut egui::Ui) {
                 next_open = if open.as_deref() == Some("mode") { None } else { Some("mode".into()) };
             }
             ui.separator();
-            if sketching {
-                if let Some(command) = solidcraft_engine::find_command("sketch.finish") {
-                    let info = crate::render_workspace::interactive_command_info(app, command);
-                    let label = app.tr_command(command.id, info.label).to_string();
-                    if ipad_tool_button(ui, &info.icon, &label, can_start(app, command), false) {
-                        run = Some(command.id);
-                    }
+            if sketching && let Some(command) = solidcraft_engine::find_command("sketch.finish") {
+                let info = crate::render_workspace::interactive_command_info(app, command);
+                let label = app.tr_command(command.id, info.label).to_string();
+                if ipad_tool_button(ui, info.icon, &label, can_start(app, command), false) {
+                    run = Some(command.id);
                 }
             }
             for (panel, cmds, _) in &groups {
@@ -714,7 +714,7 @@ pub(crate) fn ipad_tool_panel(app: &mut SolveApp, ui: &mut egui::Ui) {
                 let info = crate::render_workspace::interactive_command_info(app, first);
                 let label = ribbon_label(app, panel);
                 let y = ui.cursor().top();
-                if ipad_tool_button(ui, &info.icon, &label, true, open.as_deref() == Some(*panel)) {
+                if ipad_tool_button(ui, info.icon, &label, true, open.as_deref() == Some(*panel)) {
                     next_open = if open.as_deref() == Some(*panel) { None } else { Some(panel.to_string()) };
                 }
                 group_rows.push((*panel, y));
@@ -742,10 +742,10 @@ pub(crate) fn ipad_tool_panel(app: &mut SolveApp, ui: &mut egui::Ui) {
         let tabs = crate::workspace::visible_tabs(app);
         let r = ipad_card(&ctx, "ipad:mode_list", pos2(column.left() - t.space_8, chip_top - t.space_4), Align2::RIGHT_TOP, |ui| {
             ui.vertical(|ui| {
+                ui.set_width(160.0);
                 for id in &tabs {
                     let label = ribbon_label(app, id);
-                    let text = egui::RichText::new(label).size(t.font_panel.max(16.0));
-                    if ui.add_sized(vec2(160.0, button), egui::Button::selectable(app.ui.tab == *id, text)).clicked() {
+                    if ui_kit::list_picker_tall(ui, &format!("ipad_mode:{id}"), &label, app.ui.tab == *id, button).clicked() {
                         app.ui.tab = id.to_string();
                         next_open = None;
                     }
@@ -755,47 +755,45 @@ pub(crate) fn ipad_tool_panel(app: &mut SolveApp, ui: &mut egui::Ui) {
         flyout_rects.push(r);
     }
 
-
     // The open panel's commands as a column of icons to the left of its button; a command's
     // name shows when the pointer rests on it. A long panel wraps into more columns.
-    if let Some((panel, y)) = group_rows.iter().find(|(panel, _)| open.as_deref() == Some(*panel)) {
-        if let Some((_, cmds, _)) = groups.iter().find(|(p, _, _)| p == panel) {
-            // It stays between the Browser button and Undo and Redo, never over them.
-            let (lowest, highest) = (browser_card.bottom() + t.space_8, undo.top() - t.space_8);
-            let row = ipad_tool_size() + t.space_4;
-            let per_column = (((highest - lowest - t.space_4 * 2.0) / row).floor() as usize).max(1);
-            let rows = cmds.len().min(per_column);
-            let height = rows as f32 * row + t.space_4 * 2.0;
-            let top = (*y - t.space_4).min(highest - height).max(lowest);
-            let r = ipad_card(&ctx, "ipad:flyout", pos2(column.left() - t.space_8, top), Align2::RIGHT_TOP, |ui| {
-                ui.horizontal_top(|ui| {
-                    for chunk in cmds.chunks(per_column) {
-                        ui.vertical(|ui| {
-                            for command in chunk {
-                                let info = crate::render_workspace::interactive_command_info(app, command);
-                                let label = app.tr_command(command.id, info.label).to_string();
-                                if ipad_tool_button(ui, &info.icon, &label, can_start(app, command), false) {
-                                    run = Some(command.id);
-                                }
+    if let Some((panel, y)) = group_rows.iter().find(|(panel, _)| open.as_deref() == Some(*panel))
+        && let Some((_, cmds, _)) = groups.iter().find(|(p, _, _)| p == panel)
+    {
+        // It stays between the Browser button and Undo and Redo, never over them.
+        let (lowest, highest) = (browser_card.bottom() + t.space_8, undo.top() - t.space_8);
+        let row = ipad_tool_size() + t.space_4;
+        let per_column = (((highest - lowest - t.space_4 * 2.0) / row).floor() as usize).max(1);
+        let rows = cmds.len().min(per_column);
+        let height = rows as f32 * row + t.space_4 * 2.0;
+        let top = (*y - t.space_4).min(highest - height).max(lowest);
+        let r = ipad_card(&ctx, "ipad:flyout", pos2(column.left() - t.space_8, top), Align2::RIGHT_TOP, |ui| {
+            ui.horizontal_top(|ui| {
+                for chunk in cmds.chunks(per_column) {
+                    ui.vertical(|ui| {
+                        for command in chunk {
+                            let info = crate::render_workspace::interactive_command_info(app, command);
+                            let label = app.tr_command(command.id, info.label).to_string();
+                            if ipad_tool_button(ui, info.icon, &label, can_start(app, command), false) {
+                                run = Some(command.id);
                             }
-                        });
-                    }
-                });
+                        }
+                    });
+                }
             });
-            flyout_rects.push(r);
-        }
+        });
+        flyout_rects.push(r);
     }
-
 
     // Browser and History run the full height of their side; the cards step aside instead.
     app.shell.cards.clear();
 
     // A tap anywhere else closes the open flyout.
     let pressed_at = ctx.input(|i| if i.pointer.any_pressed() { i.pointer.interact_pos() } else { None });
-    if let Some(at) = pressed_at {
-        if !flyout_rects.iter().chain([&left, &column]).any(|r| r.contains(at)) {
-            next_open = None;
-        }
+    if let Some(at) = pressed_at
+        && !flyout_rects.iter().chain([&left, &column]).any(|r| r.contains(at))
+    {
+        next_open = None;
     }
     if let Some(id) = run {
         next_open = None;
