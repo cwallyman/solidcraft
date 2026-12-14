@@ -82,6 +82,13 @@ SolidCraft changes to egui and eframe:
   system refuses is tried again for up to 150 ms (Windows refuses while another process has the
   file open). `lib.rs` re-exports `save_to_disk`, hidden, for SolidCraft's tests
   (`settings_saved_at_once_from_two_windows_stay_whole` in `apps/solidcraft/src/startup.rs`).
+- `crates/eframe/src/native/run.rs`, `crates/eframe/src/lib.rs`: `set_exit_error_hook`. Where
+  the event loop cannot return (always on iOS), eframe logged "Exiting because of error" and
+  exited the process, so `run_native` never gave the app its error and the app's handling of a
+  failed start (clearing the graphics crash guard's attempt) never ran: the next launch took a
+  refused device for a driver crash and skipped Metal. The hook gets the error just before that
+  exit. Where `run_native` returns, nothing changes. Test:
+  `an_error_eframe_returns_is_not_a_driver_crash` in `apps/solidcraft/src/main.rs`.
 
 The SolidCraft 3D view uses both to skip frames for pointer motion that changes nothing it
 draws (`viewport::follow_pointer_without_frame` in `crates/ui-egui`).

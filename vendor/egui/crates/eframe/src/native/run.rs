@@ -84,6 +84,25 @@ fn with_event_loop<R>(
     })
 }
 
+// SolidCraft: the app's handling of an error that ends a loop which cannot return.
+type ExitErrorHook = Box<dyn FnOnce(crate::Error) + Send>;
+
+// SolidCraft: see [`set_exit_error_hook`].
+static EXIT_ERROR_HOOK: std::sync::Mutex<Option<ExitErrorHook>> = std::sync::Mutex::new(None);
+
+/// SolidCraft: `hook` is given the error that ends the event loop when eframe cannot return it
+/// from `run_native` (`NativeOptions::run_and_return` off, and always on iOS, where the loop
+/// never returns), just before eframe exits the process. Set once before `run_native`; a later
+/// call replaces it. Where `run_native` returns, it returns the error as before and the hook is
+/// not called.
+pub fn set_exit_error_hook(hook: impl FnOnce(crate::Error) + Send + 'static) {
+    *EXIT_ERROR_HOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(hook));
+}
+
+fn take_exit_error_hook() -> Option<ExitErrorHook> {
+    EXIT_ERROR_HOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+}
+
 /// Wraps a [`WinitApp`] to implement [`ApplicationHandler`]. This handles redrawing, exit states, and
 /// some events, but otherwise forwards events to the [`WinitApp`].
 struct WinitAppWrapper<T: WinitApp> {
@@ -192,6 +211,14 @@ impl<T: WinitApp> WinitAppWrapper<T> {
             } else {
                 log::debug!("Quitting - saving app state…");
                 self.winit_app.save_and_destroy();
+
+                // SolidCraft: this loop cannot return (on iOS it never can), so `run_native` never
+                // gives the app its error: the app's exit hook gets it instead, before the exit.
+                if let Err(err) = std::mem::replace(&mut self.return_result, Ok(())) {
+                    if let Some(hook) = take_exit_error_hook() {
+                        hook(err);
+                    }
+                }
 
                 log::debug!("Exiting with return code 0");
 

@@ -1694,6 +1694,22 @@ fn main() -> eframe::Result {
     // 3D mouse driver then too.
     #[cfg(target_os = "macos")]
     let _driver_client = DriverClient;
+    // How this start ends when eframe gives up on it: from `run_native` below, or, where eframe
+    // exits instead of returning (always on iPadOS), from its exit hook.
+    let start_end = StartEnd {
+        guard: backend_guard.clone(),
+        created: created.clone(),
+        tried_cpu: cpu_renderer,
+        safe_graphics: safe,
+        started,
+        skipped: skipped.crashed | skipped.failed,
+        settings: settings.clone(),
+        backend_attempt: backend_attempt.clone(),
+    };
+    let start_end_on_exit = start_end.clone();
+    eframe::set_exit_error_hook(move |error| {
+        let _ = start_end_on_exit.finish(Err(error));
+    });
     mark("run_native");
     let result = eframe::run_native(
         "SolidCraft",
@@ -1967,15 +1983,54 @@ fn main() -> eframe::Result {
     );
     control_server::remove_token_file();
     single_instance::stop();
-    // Startup returned: whatever happened, no driver crashed the process.
-    if let Some(guard) = &backend_guard {
-        guard.clear();
-    }
-    match result {
-        Err(e) if !created.load(std::sync::atomic::Ordering::SeqCst) => {
-            no_window(e, cpu_renderer, safe, started, skipped.crashed | skipped.failed, settings.as_deref(), backend_attempt.as_ref())
+    start_end.finish(result)
+}
+
+/// What ends a start that eframe gave up on with an error: `run_native` returning it, or on
+/// iPadOS (where the event loop never returns) eframe's exit hook just before it exits.
+#[derive(Clone)]
+struct StartEnd {
+    /// The graphics crash guard's attempt file (`startup::BackendGuard`).
+    guard: Option<startup::BackendGuard>,
+    /// Set once eframe made the app: an error after that is not a failed start.
+    created: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    tried_cpu: bool,
+    safe_graphics: bool,
+    /// The APIs this launch started with.
+    started: eframe::wgpu::Backends,
+    /// The APIs this launch skipped (crashed or failed before).
+    skipped: eframe::wgpu::Backends,
+    settings: Option<std::path::PathBuf>,
+    backend_attempt: Option<(std::path::PathBuf, startup::BackendAttempt)>,
+}
+
+impl StartEnd {
+    /// eframe returned `result`: whatever happened, no driver crashed the process, so the crash
+    /// guard's attempt goes. An error before the app was made is a handled failed start: neither
+    /// the start marker nor the crash journal counts it as a crash. Returns whether it was one.
+    fn settle(&self, result: &eframe::Result) -> bool {
+        if let Some(guard) = &self.guard {
+            guard.clear();
         }
-        r => r,
+        let failed_start = result.is_err() && !self.created.load(std::sync::atomic::Ordering::SeqCst);
+        if failed_start {
+            if let Some(dir) = &self.settings {
+                startup::started(dir);
+            }
+            solidcraft_engine::crash::end_session();
+        }
+        failed_start
+    }
+
+    /// [`Self::settle`], then a failed start falls back or says why ([`no_window`]).
+    fn finish(&self, result: eframe::Result) -> eframe::Result {
+        let failed_start = self.settle(&result);
+        match result {
+            Err(e) if failed_start => {
+                no_window(e, self.tried_cpu, self.safe_graphics, self.started, self.skipped, self.settings.as_deref(), self.backend_attempt.as_ref())
+            }
+            r => r,
+        }
     }
 }
 
@@ -2181,17 +2236,13 @@ fn no_window(
 ) -> eframe::Result {
     log::error!("the window could not open: {error}");
     solidcraft_engine::note!("SolidCraft: the window could not open: {error}");
-    // This failure was handled, so neither the marker nor the journal should call it a crash.
-    if let Some(dir) = settings {
-        startup::started(dir);
-    }
-    solidcraft_engine::crash::end_session();
+    // `StartEnd::settle` already took this failure off the start marker and the crash journal.
     // A rejected UI choice goes back to its previous API before ordinary fallback.
     // This is separate from startup::started: a handled failure is not confirmation.
     if let Some((path, attempt)) = backend_attempt {
         match startup::rollback_backend_start(path, attempt) {
             Ok(()) => {
-                if let Ok(exe) = std::env::current_exe() {
+                if let Some(exe) = relaunchable_exe() {
                     let note = startup::backend_reverted_note(&attempt.requested, &attempt.previous);
                     let mut command = std::process::Command::new(exe);
                     command.args(std::env::args_os().skip(1)).env_remove(startup::RETRY_BACKEND_ENV).env(startup::FALLBACK_NOTE_ENV, note);
@@ -2225,7 +2276,7 @@ fn no_window(
         startup::fallback_backend(cfg!(target_os = "windows"), explicit, tried_cpu, failed, skipped)
     };
     if let Some(next) = next
-        && let Ok(exe) = std::env::current_exe()
+        && let Some(exe) = relaunchable_exe()
     {
         let previous = std::env::var(startup::FALLBACK_NOTE_ENV).unwrap_or_default();
         let note = startup::fallback_note(&previous, failed, next, &error.to_string());
@@ -2261,6 +2312,16 @@ fn no_window(
         .set_buttons(rfd::MessageButtons::Ok)
         .show();
     Err(error)
+}
+
+/// This app's executable, to start it again with another renderer after a failed start. None on
+/// iPadOS: an app cannot start another copy of itself there, and in the Simulator, where it can,
+/// the copy never gets a window and hangs.
+fn relaunchable_exe() -> Option<std::path::PathBuf> {
+    if cfg!(target_os = "ios") {
+        return None;
+    }
+    std::env::current_exe().ok()
 }
 
 /// Linux: the window system this run opened with (`wayland` or `x11`), for Preferences (#3083).
@@ -2948,6 +3009,55 @@ mod msaa_tests {
         assert_eq!(super::scene_samples(Backend::Gl, 4, &[]), 1);
         assert_eq!(super::scene_samples(Backend::Vulkan, 4, &[1, 4]), 4);
         assert_eq!(super::scene_samples(Backend::Dx12, 8, &[1, 2, 4]), 4);
+    }
+
+    /// A start eframe gave up on with an error (the iOS Simulator's Metal refused the device's
+    /// limits) was taken for a driver crash: on iPadOS eframe exits instead of returning, so the
+    /// crash guard's attempt stayed and the next launch skipped Metal. eframe's exit hook now ends
+    /// the start as `run_native` returning does: no API blamed, no failed start counted. A process
+    /// that dies inside the driver, which nothing ends, is still blamed.
+    #[test]
+    fn an_error_eframe_returns_is_not_a_driver_crash() {
+        use eframe::wgpu::Backends;
+        let dir = std::env::temp_dir().join(format!("solidcraft-start-end-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let graphics = dir.join("graphics.json");
+        std::fs::write(&graphics, "{}").unwrap();
+        let launch = |dir: &std::path::Path| {
+            assert_eq!(super::startup::begin(dir), 0, "no failed start before this one");
+            let (guard, skipped) = super::startup::BackendGuard::begin(dir, &graphics, "0.47.0");
+            assert!(skipped.crashed.is_empty(), "nothing blamed");
+            guard.attempt(Backends::METAL);
+            super::StartEnd {
+                guard: Some(guard),
+                created: std::sync::Arc::default(),
+                tried_cpu: false,
+                safe_graphics: false,
+                started: Backends::METAL,
+                skipped: Backends::empty(),
+                settings: Some(dir.to_path_buf()),
+                backend_attempt: None,
+            }
+        };
+        let refused: eframe::Result =
+            Err(eframe::Error::AppCreation("Limit 'max_inter_stage_shader_variables' value 16 is better than allowed 15".into()));
+        // eframe gives up before the app is made: `run_native` returns the error, or on iPadOS
+        // its exit hook gets it. Both settle the start the same way.
+        assert!(launch(&dir).settle(&refused), "a failed start");
+        let next = launch(&dir); // asserts that no failed start was counted and nothing blamed
+        let text = std::fs::read_to_string(&graphics).unwrap();
+        assert!(!text.contains("crashed_backends"), "graphics.json: {text}");
+        // A later error, with the app made, is not a failed start; the attempt still goes.
+        next.created.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(!next.settle(&refused));
+        super::startup::started(&dir); // as its first frame did
+        // The process dies inside Metal's driver: nothing settles the start, so it is blamed.
+        let _ = launch(&dir);
+        assert_eq!(super::startup::begin(&dir), 1, "and counted as a failed start");
+        let (_, skipped) = super::startup::BackendGuard::begin(&dir, &graphics, "0.47.0");
+        assert_eq!(skipped.crashed, Backends::METAL, "a real driver crash is still caught");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A device asks for no limit its adapter lacks: the iOS Simulator's Metal has 15 inter-stage

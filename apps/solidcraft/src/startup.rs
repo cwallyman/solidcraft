@@ -542,6 +542,9 @@ fn native_backends() -> eframe::wgpu::Backends {
         Backends::VULKAN | Backends::DX12 | Backends::GL
     } else if cfg!(target_os = "macos") {
         Backends::METAL | Backends::GL
+    } else if cfg!(target_os = "ios") {
+        // Metal is iPadOS's only API: a crash on it never leaves the app with none.
+        Backends::METAL
     } else {
         Backends::VULKAN | Backends::GL
     }
