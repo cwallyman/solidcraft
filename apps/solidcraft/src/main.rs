@@ -2116,8 +2116,27 @@ fn wgpu_options(
                 adapter.features() & (startup::FLOAT_DEPTH_STENCIL | solidcraft_viewport_gpu::INDIRECT_DRAWS | startup::TIMESTAMP_QUERY);
             d
         });
+        fit_limits_to_adapter(setup);
     }
     options
+}
+
+/// Asks the device for no limit the adapter lacks. egui-wgpu asks for wgpu's defaults, which an
+/// adapter below them refuses outright: the iOS Simulator's Metal has 15 inter-stage shader
+/// variables against the default 16, so the window never opened there. Adapters that meet the
+/// defaults (every Mac, iPad and PC GPU we know of) get the same limits as before.
+fn fit_limits_to_adapter(setup: &mut eframe::egui_wgpu::WgpuSetupCreateNew) {
+    let base = setup.device_descriptor.clone();
+    setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+        let mut d = base(adapter);
+        d.required_limits = fit_limits(d.required_limits, &adapter.limits());
+        d
+    });
+}
+
+/// `wanted`, with each limit the adapter's `allowed` does not reach lowered to it.
+fn fit_limits(wanted: eframe::wgpu::Limits, allowed: &eframe::wgpu::Limits) -> eframe::wgpu::Limits {
+    wanted.or_worse_values_from(allowed)
 }
 
 /// Safe graphics mode's renderer settings (`startup::SafeGraphics`): wgpu's own backend and adapter
@@ -2143,6 +2162,7 @@ fn safe_wgpu_options(cpu: bool, failed: Option<&str>, crashed: eframe::wgpu::Bac
             let failed = if cpu { None } else { failed };
             setup.instance_descriptor.backends = startup::safe_backends(setup.instance_descriptor.backends, failed, crashed);
         }
+        fit_limits_to_adapter(setup);
     }
     solidcraft_engine::note!("SolidCraft graphics: safe graphics mode, wgpu's own backend choice");
     options
@@ -2928,5 +2948,19 @@ mod msaa_tests {
         assert_eq!(super::scene_samples(Backend::Gl, 4, &[]), 1);
         assert_eq!(super::scene_samples(Backend::Vulkan, 4, &[1, 4]), 4);
         assert_eq!(super::scene_samples(Backend::Dx12, 8, &[1, 2, 4]), 4);
+    }
+
+    /// A device asks for no limit its adapter lacks: the iOS Simulator's Metal has 15 inter-stage
+    /// shader variables, below wgpu's default 16, and refused the window. A limit the adapter
+    /// beats stays as asked.
+    #[test]
+    fn device_limits_fit_an_adapter_below_the_defaults() {
+        let wanted = eframe::wgpu::Limits::default();
+        let simulator = eframe::wgpu::Limits { max_inter_stage_shader_variables: 15, max_texture_dimension_2d: 16384, ..wanted.clone() };
+        let fitted = super::fit_limits(wanted.clone(), &simulator);
+        assert_eq!(fitted.max_inter_stage_shader_variables, 15, "lowered to what the adapter has");
+        assert_eq!(fitted.max_texture_dimension_2d, wanted.max_texture_dimension_2d, "not raised past what was asked");
+        assert!(fitted.check_limits(&simulator), "the adapter can give every limit asked for");
+        assert_eq!(super::fit_limits(wanted.clone(), &wanted), wanted, "an adapter at the defaults: unchanged");
     }
 }
