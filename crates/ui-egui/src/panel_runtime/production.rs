@@ -411,6 +411,9 @@ struct ProductionSnapshot {
     bom_focus_attempt: Option<(u64, LogicalRect)>,
     panel_addition_attempts: [Option<(u64, LogicalRect)>; Product::ALL.len()],
     visible: [bool; Product::ALL.len()],
+    /// The view toggles have taken the Browser's and History's open state from the layout the
+    /// session started with (`adopt_restored_visibility`).
+    adopted: bool,
     visibility: [Option<VisibilityIntent>; Product::ALL.len()],
     panels: [PanelSnapshot; Product::ALL.len()],
     actions: VecDeque<QueuedAction>,
@@ -435,6 +438,7 @@ impl ProductionState {
             document: DocumentId::new(app.session.document_id.clone())?,
             panel_addition_attempts: Default::default(),
             visible: Product::all_map(|product| product.visible(app)),
+            adopted: false,
             sketch_owner: None,
             sketch_placement_attempt: None,
             image_tool_shown: false,
@@ -538,6 +542,35 @@ fn enable_production_for(app: &mut crate::SolveApp, window: &str, pop_out: Optio
     if repaired && pop_out.is_none() {
         super::preferences::report_notice(app);
     }
+    Ok(())
+}
+
+/// Once a saved layout has been applied (at the panel host's first preparation, after
+/// `enable_production`), the Browser's and History's view toggles start from it. The toggles
+/// start open and `sync_production_visibility` acts only when a toggle changes, so a layout saved
+/// with them closed kept them closed while the iPad's Browser and History buttons showed them open.
+fn adopt_restored_visibility(app: &mut crate::SolveApp) -> PanelResult<()> {
+    let Some(integration) = app.panel_runtime.as_ref() else { return Ok(()) };
+    let Some(state) = integration.production.clone() else { return Ok(()) };
+    if integration.preferences.as_ref().is_some_and(|preferences| preferences.pending.is_some()) {
+        return Ok(());
+    }
+    if state.0.try_borrow().map_err(|_| error(Rule::Lifecycle, "application panel visibility is borrowed"))?.adopted {
+        return Ok(());
+    }
+    let layout = integration.runtime().layout().layout();
+    let mut restored = Vec::new();
+    for product in [Product::Browser, Product::History] {
+        if let Ok(instance) = layout.instance(&InstanceId::new(product.id())?) {
+            restored.push((product, instance.requested_open));
+        }
+    }
+    for (product, open) in restored {
+        product.set_visible(app, open);
+    }
+    let mut snapshot = state.0.try_borrow_mut().map_err(|_| error(Rule::Lifecycle, "application panel visibility is borrowed"))?;
+    snapshot.adopted = true;
+    snapshot.visible = Product::all_map(|product| product.visible(app));
     Ok(())
 }
 
@@ -787,6 +820,7 @@ fn place_compatibly(
 /// Existing view toggles update remembered placement only when their raw flag
 /// changes. Context changes and hidden bodies never reopen closed panels.
 pub(crate) fn sync_production_visibility(app: &mut crate::SolveApp) -> PanelResult<()> {
+    adopt_restored_visibility(app)?;
     let Some(integration) = app.panel_runtime.as_ref() else { return Ok(()) };
     let Some(state) = integration.production.as_ref() else { return Ok(()) };
     let snapshot = state.0.try_borrow().map_err(|_| error(Rule::Lifecycle, "application panel visibility is borrowed"))?;

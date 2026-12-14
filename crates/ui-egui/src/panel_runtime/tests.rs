@@ -13529,6 +13529,38 @@ fn late_modal_reentry_surrenders_content_focused_after_mount() {
     }
 }
 
+/// A layout saved with the Browser and History closed starts with them closed, and their view
+/// toggles say so: the iPad's Browser and History buttons were highlighted over closed panels.
+#[test]
+fn saved_closed_browser_and_history_start_with_their_toggles_off() {
+    let mut h = production_content_harness(false, false);
+    h.app.ui.show_browser = false;
+    h.app.ui.show_timeline = false;
+    h.frames(3);
+    let layout = h.app.panel_runtime().unwrap().layout().layout();
+    assert!(!layout.instance(&id("browser")).unwrap().requested_open, "the toggle closed the Browser");
+    assert!(!layout.instance(&id("history")).unwrap().requested_open, "the toggle closed the History");
+    let saved = h.app.prefs();
+
+    let mut restored = crate::SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+    restored.load_prefs(&saved);
+    assert!(restored.ui.show_browser && restored.ui.show_timeline, "the toggles start open before the layout is restored");
+    super::production::enable_production(&mut restored).unwrap();
+    // The saved layout is applied when the panel host is first prepared, as on the first frame.
+    prepare_preference_fixture(&mut restored);
+    let layout = restored.panel_runtime().unwrap().layout().layout();
+    assert!(!layout.instance(&id("browser")).unwrap().requested_open, "the saved layout keeps the Browser closed");
+    assert!(!layout.instance(&id("history")).unwrap().requested_open, "the saved layout keeps the History closed");
+    super::production::sync_production_visibility(&mut restored).unwrap();
+    assert!(!restored.ui.show_browser, "the Browser's toggle follows the restored layout");
+    assert!(!restored.ui.show_timeline, "the History's toggle follows the restored layout");
+
+    restored.ui.show_browser = true;
+    super::production::sync_production_visibility(&mut restored).unwrap();
+    let layout = restored.panel_runtime().unwrap().layout().layout();
+    assert!(layout.instance(&id("browser")).unwrap().requested_open, "one tap on the toggle opens the Browser again");
+}
+
 fn production_content_harness(combined_history: bool, assistant: bool) -> crate::scenario::Harness {
     let mut h = crate::scenario::Harness::new();
     h.app.home.open = false;
